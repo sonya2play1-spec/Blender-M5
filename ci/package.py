@@ -11,6 +11,7 @@ import zipfile
 
 from macho import check, inspect, parts, MAGIC
 from prepare_testflight import prepare
+from inventory import framework_markers, replacements
 
 
 def sha(path):
@@ -106,9 +107,7 @@ def resources(app, minimum):
         required(version/name)
     pem = version/'python/lib/python3.13/site-packages/certifi/cacert.pem'
     check(sha(pem) == '2b7b1026f18a297e2148189ca0cbe7d3e7f9efc36f7231ccc2820a404feb5596', 'Wrong CA bundle')
-    markers = list(version.rglob('*.fwork'))
-    check(len(markers) == 20, 'NumPy module count mismatch')
-    for marker in markers:
+    for marker in framework_markers(version):
         binary = (app/marker.read_text().strip()).resolve(strict=True)
         check(app/'Frameworks' in binary.parents, f'Bad module {marker}')
         check(binary.with_name(binary.name+'.origin').read_text().strip() == str(marker.relative_to(app)),
@@ -196,9 +195,7 @@ def main():
     target = d/'unsigned/Payload/Blender.app'
     output = d/'output'
     output.mkdir()
-    replacements = {f.name: f for f in runtime.iterdir() if f.suffix in ('.so', '.dylib')}
-    check(len(replacements) == 21, 'Incomplete device runtime')
-    prepare(source, target, replacements)
+    prepare(source, target, replacements(runtime))
     icon_and_notices(target, Path(os.environ['BL']), Path(os.environ['LIB']), runtime)
     minimum = parts(os.environ['IOS_MIN'])
     resources(target, minimum)
@@ -211,7 +208,7 @@ def main():
     for doc in ['BUILD.md', 'FEATURES.md', 'TEST-IPAD.md', 'STATUS.md', 'SOURCES.md']:
         shutil.copy2(doc, output)
     for doc in ['source-commit.txt', 'workflow-commit.txt', 'patches.txt', 'dependencies.txt',
-                'features.txt', 'environment.txt']:
+                'features.txt', 'environment.txt', 'compiled-from.txt', 'packaging.txt']:
         shutil.copy2(log/doc, output)
     sp.run(['git', 'archive', '--format=zip', '-o', output/'build-sources.zip', 'HEAD'], check=True)
     (output/'CI.txt').write_text(f'Unsigned IPA, static checks only. {count} device binaries.\n'

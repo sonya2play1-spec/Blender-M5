@@ -31,6 +31,8 @@ def settings(log, minimum, root):
         check(cfg.get(k, '').strip() == expected, f'{k}={cfg.get(k)} expected {expected}')
     check(parts(cfg['IPHONEOS_DEPLOYMENT_TARGET']) == parts(minimum), 'Xcode deployment target drift')
     flags = cfg.get('OTHER_LDFLAGS', '')
+    check(str(root/'python/lib/libpython3.13.dylib') in flags and 'libpython3.13.a' not in flags,
+          'Expected one shared iOS Python interpreter in Xcode')
     check('dynamic_lookup' not in flags, 'Undefined symbol suppression')
     check('/macos_arm64/' not in flags, 'Host library in iOS linker flags')
     for codec in ('aom', 'x265'):
@@ -64,6 +66,8 @@ def linker(lines, minimum, root):
     link = links[-1]
     check(parts(re.search(r'-target arm64-apple-ios([\d.]+)\b', link).group(1)) == parts(minimum),
           'Actual link targets wrong iOS version')
+    check(str(root/'python/lib/libpython3.13.dylib') in link and 'libpython3.13.a' not in link,
+          'Wrong interpreter at link time')
     check('/macos_arm64/' not in link and 'dynamic_lookup' not in link, 'Unsafe link inputs')
     for codec in ('aom', 'x265'):
         target = str(root/codec/'lib'/f'lib{codec}.a')

@@ -1,0 +1,21 @@
+diff --git a/source/blender/blenkernel/intern/appdir.cc b/source/blender/blenkernel/intern/appdir.cc
+index 57bfc96..ec2be94 100644
+--- a/source/blender/blenkernel/intern/appdir.cc
++++ b/source/blender/blenkernel/intern/appdir.cc
+@@ -166,8 +166,12 @@ const char *BKE_appdir_folder_default_or_root()
+ {
+ #ifdef WITH_APPLE_CROSSPLATFORM
+-  const std::optional<std::string> def_path = BKE_appdir_resource_path_id_with_version(
+-      BLENDER_RESOURCE_PATH_LOCAL, true, BLENDER_VERSION);
+-  if (def_path.has_value()) {
+-    return def_path->c_str();
++  /* Do not return a pointer into a temporary optional or offer the read-only app bundle.
++   * UIKit creates Documents inside the data container. Keep its path alive for the process. */
++  static const std::string documents = []() -> std::string {
++    const char *home = BLI_dir_home();
++    return home && *home ? std::string(home) + "/Documents" : std::string();
++  }();
++  if (!documents.empty() && BLI_is_dir(documents.c_str())) {
++    return documents.c_str();
+   }
+ #endif

@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess as sp
 from macho import check, inspect, parts
+from inventory import device_modules
 
 
 def command(*args):
@@ -57,10 +58,9 @@ def build_replacements():
     host = Path(os.environ['BL'])/'lib/macos_arm64/python/bin/python3.13'
     sdk = command('xcrun', '--sdk', 'iphoneos', '--show-sdk-path')
     src = d/'numpy-2.3.4'
-    built = numpy_config(d, src, lib, host, sdk, minimum)
     installed = lib/'python/lib/python3.13/site-packages/numpy'
-    modules = sorted(installed.rglob('*.so'))
-    check(len(modules) == 20, 'Unexpected NumPy module inventory')
+    modules = device_modules(installed)
+    built = numpy_config(d, src, lib, host, sdk, minimum)
     for module in modules:
         folder = built/module.parent.relative_to(installed)
         matches = list(folder.glob(module.name.split('.')[0]+'.*.so'))
@@ -70,6 +70,7 @@ def build_replacements():
         check('@rpath/libpython3.13.dylib' in meta['libraries'], f'Unbound Python {path}')
         init = '_PyInit_'+module.name.split('.')[0]
         check(init in command('xcrun', 'nm', '-gU', '-j', path).splitlines(), f'No {init}')
+        print(module.relative_to(installed), init, meta['min'], 'arm64 iOS')
         shutil.copy2(path, out/module.name)
     print('Rebuilt', len(modules), 'NumPy extensions with a shared iOS interpreter.')
 

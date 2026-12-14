@@ -90,10 +90,36 @@ jobs:
         with:
           path: ${{ runner.temp }}/runtime
           key: ${{ steps.runtime.outputs.cache-primary-key }}
+      - name: Restore installed app for packaging-only changes
+        id: stage
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/stage/Blender.app
+            ${{ runner.temp }}/build-evidence
+            ${{ runner.temp }}/stage-manifest.json
+          key: install-v1-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.versions.outputs.key }}
       - name: Build and verify macOS code generators
+        if: steps.stage.outputs.cache-hit != 'true'
         run: bash ci/log.sh host bash ci/build.sh host
       - name: Compile, link and install Blender with Xcode
+        if: steps.stage.outputs.cache-hit != 'true'
         run: bash ci/log.sh compile bash ci/build.sh compile
+      - name: Check installed build and its original link evidence
+        id: evidence
+        env:
+          INPUT_DIGEST: ${{ steps.versions.outputs.key }}
+          MODE: ${{ steps.stage.outputs.cache-hit == 'true' && 'restore' || 'record' }}
+        run: bash ci/log.sh stage python3 ci/stage.py "$MODE"
+      - name: Cache installed Blender before packaging
+        if: steps.evidence.outputs.cacheable == 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/stage/Blender.app
+            ${{ runner.temp }}/build-evidence
+            ${{ runner.temp }}/stage-manifest.json
+          key: ${{ steps.stage.outputs.cache-primary-key }}
       - name: Prepare frameworks and validate unsigned IPA
         run: bash ci/log.sh package python3 ci/package.py
       - name: Upload statically verified unsigned IPA

@@ -30,6 +30,7 @@ class Tests(unittest.TestCase):
             f.touch()
             files.append(str(f))
         self.files = files
+        self.link_inputs = ' '.join(files + [str(self.root/'python/lib/libpython3.13.dylib')])
 
     def test_device(self):
         self.assertEqual(inspect(obj(), 'dev', MIN, (1,))['min'], MIN)
@@ -58,9 +59,10 @@ class Tests(unittest.TestCase):
                 libraries(';'.join(group), self.root)
 
     def test_link_command(self):
-        line = 'clang++ -target arm64-apple-ios27.0 '+' '.join(self.files)+' -o /tmp/Blender.app/Blender'
+        line = 'clang++ -target arm64-apple-ios27.0 '+self.link_inputs+' -o /tmp/Blender.app/Blender'
         self.assertEqual(linker([line], '27.0', self.root), line)
         for bad in [line.replace('27.0', '16.0'), line.replace('x265', 'x265_12'),
+                    line.replace('3.13.dylib','3.13.a'),
                     line+' -undefined dynamic_lookup', line+' /lib/macos_arm64/libaom.a']:
             with self.assertRaises(ValueError):
                 linker([bad], '27.0', self.root)
@@ -68,7 +70,7 @@ class Tests(unittest.TestCase):
     def test_settings(self):
         log = ('    PLATFORM_NAME = iphoneos\n    ARCHS = arm64\n    CODE_SIGNING_ALLOWED = NO\n'
                '    TARGETED_DEVICE_FAMILY = 2\n    IPHONEOS_DEPLOYMENT_TARGET = 27.0\n'
-               '    OTHER_LDFLAGS = '+' '.join(self.files))
+               '    OTHER_LDFLAGS = '+self.link_inputs)
         settings(log, '27.0', self.root)
         with self.assertRaises(ValueError):
             settings(log.replace('iphoneos','iphonesimulator'), '27.0', self.root)
