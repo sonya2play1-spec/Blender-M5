@@ -29,17 +29,7 @@ name=libOpenImageDenoise_core.2.4.1.dylib
 core=$(find "$RUNNER_TEMP/oidn-build" -type f -name "$name" -print -quit)
 test -s "$core"
 cp "$core" "$RUNNER_TEMP/runtime/$name"
-xcrun nm -gjU "$core" > "$LOG/oidn-exports.txt"
-xcrun nm -gju "$LIB"/openimagedenoise/lib/libOpenImageDenoise{,_device_metal}.2.4.1.dylib > "$LOG/oidn-imports.txt"
-python3 - "$LOG" <<'PY'
-from pathlib import Path
-import sys
-d=Path(sys.argv[1])
-used={s for s in (d/'oidn-imports.txt').read_text().splitlines() if 'oidn' in s.lower() and s.startswith('_')}
-missing=used-set((d/'oidn-exports.txt').read_text().splitlines())
-if not used or missing:
-    raise RuntimeError(f'OIDN core ABI check failed, imports={len(used)}, missing={sorted(missing)}')
-PY
+# Verify the core ABI on fresh builds and cache hits in ci/native.py verify.
 cp "$RUNNER_TEMP/numpy-2.3.4"/LICENSE*.txt "$RUNNER_TEMP/runtime/"
 cp "$src/LICENSE.txt" "$RUNNER_TEMP/runtime/OIDN-LICENSE.txt"
 (cd "$RUNNER_TEMP/runtime" && shasum -a 256 ./* > SHA256SUMS)

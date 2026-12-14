@@ -81,6 +81,7 @@ jobs:
       - name: Verify device modules
         run: |
           set -euo pipefail
+          bash ci/log.sh verify-runtime python3 ci/native.py verify
           (cd "$RUNNER_TEMP/runtime" && shasum -a 256 -c SHA256SUMS)
           cp "$RUNNER_TEMP/runtime/SHA256SUMS" "$LOG/runtime.txt"
           python3 ci/macho.py "$RUNNER_TEMP/runtime" | tee "$LOG/native-platforms.txt"

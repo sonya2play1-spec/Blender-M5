@@ -12,16 +12,28 @@ def verify_files(actual, wanted, label):
           f'{label} inventory drift, missing={sorted(wanted-actual)}, extra={sorted(actual-wanted)}')
 
 
+def native_files(root):
+    paths = {}
+    check(root.is_dir() and not root.is_symlink(), f'Invalid native directory {root}')
+    for path in root.rglob('*'):
+        check(not path.is_symlink(), f'Unexpected link in module tree {path}')
+        if path.suffix.lower() not in ('.so', '.dylib', '.bundle', '.pyd'):
+            continue
+        check(path.is_file(), f'Not a regular module {path}')
+        paths[path.relative_to(root).as_posix()] = path
+    return paths
+
+
 def device_modules(root):
     names = {path + SUFFIX for path in MODULES}
-    verify_files({str(p.relative_to(root)) for p in root.rglob('*.so')}, names, 'NumPy in lib-ios')
+    verify_files(set(native_files(root)), names, 'NumPy in lib-ios')
     return [root/name for name in sorted(names)]
 
 
 def replacements(runtime):
     names = {Path(path).name+SUFFIX for path in MODULES}
     check(len(names) == len(MODULES), 'Duplicate NumPy module basenames')
-    files = {f.name: f for f in runtime.iterdir() if f.suffix in ('.so', '.dylib')}
+    files = native_files(runtime)
     verify_files(set(files), names | {CORE}, 'Runtime')
     return files
 

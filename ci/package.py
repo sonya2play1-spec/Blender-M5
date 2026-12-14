@@ -11,7 +11,8 @@ import zipfile
 
 from macho import check, inspect, parts, MAGIC
 from prepare_testflight import prepare
-from inventory import framework_markers, replacements
+from inventory import MODULES, framework_markers, replacements
+from native import exports, validate_module
 
 
 def sha(path):
@@ -107,9 +108,15 @@ def resources(app, minimum):
         required(version/name)
     pem = version/'python/lib/python3.13/site-packages/certifi/cacert.pem'
     check(sha(pem) == '2b7b1026f18a297e2148189ca0cbe7d3e7f9efc36f7231ccc2820a404feb5596', 'Wrong CA bundle')
-    for marker in framework_markers(version):
+    markers = framework_markers(version)
+    for module in MODULES:
+        marker = version/'python/lib/python3.13/site-packages/numpy'/(module+'.fwork')
+        name = 'numpy.'+module.replace('/', '.')
+        expected = f'Frameworks/{name}.framework/{name}'
+        check(marker in markers and marker.read_text().strip() == expected, f'Wrong framework for {module}')
         binary = (app/marker.read_text().strip()).resolve(strict=True)
         check(app/'Frameworks' in binary.parents, f'Bad module {marker}')
+        print(validate_module(binary, os.environ['IOS_MIN'], module, exports, packaged=True))
         check(binary.with_name(binary.name+'.origin').read_text().strip() == str(marker.relative_to(app)),
               'Invalid framework back-reference')
     required(app/'Frameworks/OpenImageDenoise_device_metal.framework/OpenImageDenoise_device_metal')

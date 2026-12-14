@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess as sp
 from macho import check, inspect, parts
-from inventory import device_modules
+from inventory import CORE, MODULES, SUFFIX, device_modules, replacements
 
 
 def command(*args):
@@ -61,19 +61,70 @@ def build_replacements():
     installed = lib/'python/lib/python3.13/site-packages/numpy'
     modules = device_modules(installed)
     built = numpy_config(d, src, lib, host, sdk, minimum)
-    for module in modules:
-        folder = built/module.parent.relative_to(installed)
-        matches = list(folder.glob(module.name.split('.')[0]+'.*.so'))
-        check(len(matches) == 1, f'Missing or ambiguous rebuilt module {module.name}')
-        path = matches[0]
-        meta = inspect(path.read_bytes(), path, parts(minimum), (6,))
-        check('@rpath/libpython3.13.dylib' in meta['libraries'], f'Unbound Python {path}')
-        init = '_PyInit_'+module.name.split('.')[0]
-        check(init in command('xcrun', 'nm', '-gU', '-j', path).splitlines(), f'No {init}')
-        print(module.relative_to(installed), init, meta['min'], 'arm64 iOS')
-        shutil.copy2(path, out/module.name)
+    # Never rename an arbitrary host ABI to the target suffix.
+    expected = [m.relative_to(installed) for m in modules]
+    actual = sorted(p.relative_to(built) for p in built.rglob('*.so') if p.is_file())
+    check(sorted(expected) == actual, f'Meson ABI or inventory drift: {actual}')
+    for rel in expected:
+        check(not (built/rel).is_symlink(), f'Unexpected Meson link {rel}')
+        shutil.copy2(built/rel, out/rel.name)
+    validate_numpy(out, minimum)
     print('Rebuilt', len(modules), 'NumPy extensions with a shared iOS interpreter.')
 
 
+def validate_module(path, minimum, module, export_reader, packaged=False, original=False):
+    meta = inspect(path.read_bytes(), path, parts(minimum), (8,) if original else (6,))
+    if not original:
+        dep = '@rpath/python3.13.framework/python3.13' if packaged else '@rpath/libpython3.13.dylib'
+        py = [v for v in meta['libraries'] if 'python' in v.lower()]
+        check(py == [dep], f'Unexpected interpreter binding {path}: {py}')
+    init = '_PyInit_' + Path(module).name
+    check(init in export_reader(path), f'No {init} in {path}')
+    return f"{module} {init} {meta['min']} arm64 iOS {meta['type']}"
+
+
+def exports(path):
+    return command('xcrun', 'nm', '-gU', '-j', path).splitlines()
+
+
+def validate_numpy(out, minimum, original=False):
+    for module in MODULES:
+        name = module if original else Path(module).name
+        print(validate_module(out/(name + SUFFIX), minimum, module, exports, original=original))
+
+
+def validate_runtime():
+    lib = Path(os.environ['LIB'])
+    out = Path(os.environ['RUNNER_TEMP'])/'runtime'
+    minimum = os.environ['IOS_MIN']
+    core = replacements(out)[CORE]
+    validate_numpy(out, minimum)
+    data = core.read_bytes()
+    inspect(data, core, parts(minimum), (6,))
+    check(b'.framework/' in data, 'OIDN core lacks the iOS sibling framework loader')
+    plugins = lib/'openimagedenoise/lib'
+    used = set()
+    for name in ('OpenImageDenoise', 'OpenImageDenoise_device_metal'):
+        module = plugins/('lib'+name+'.2.4.1.dylib')
+        imports = command('xcrun', 'nm', '-gu', '-j', module).splitlines()
+        used.update(sym for sym in imports if sym.startswith('_') and 'oidn' in sym.lower())
+    defined = set(exports(core))
+    logs = Path(os.environ['LOG'])
+    (logs/'oidn-imports.txt').write_text('\n'.join(sorted(used))+'\n')
+    (logs/'oidn-exports.txt').write_text('\n'.join(sorted(defined))+'\n')
+    check(used and used <= defined, f'OIDN missing symbols {sorted(used-defined)}')
+    print('OIDN core', len(used), 'required exports verified')
+
+
 if __name__ == '__main__':
-    build_replacements()
+    import sys
+    if sys.argv[1:] == ['verify']:
+        validate_runtime()
+    elif sys.argv[1:] == ['original']:
+        root = Path(os.environ['LIB'])/'python/lib/python3.13/site-packages/numpy'
+        device_modules(root)
+        check('version = "2.3.4"' in (root/'version.py').read_text().splitlines(), 'Unexpected NumPy version')
+        validate_numpy(root, os.environ['IOS_MIN'], original=True)
+    else:
+        check(len(sys.argv) == 1, 'Unknown operation')
+        build_replacements()

@@ -9,6 +9,7 @@ av="$LIB/ffmpeg/lib/libavcodec.a"
 if [[ $1 == archives ]]; then
   (cd "$LIB" && shasum -a 256 -c "$GITHUB_WORKSPACE/ci/codec-sha256.txt")
   python3 ci/macho.py "$LIB" | tee "$LOG/platforms.txt"
+  python3 ci/native.py original
   for path in "$aom" "$x265" "$av"; do
     file "$path"
     test "$(xcrun lipo -archs "$path")" = arm64
