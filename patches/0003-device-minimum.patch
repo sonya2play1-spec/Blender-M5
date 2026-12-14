@@ -1,0 +1,16 @@
+diff --git a/build_files/cmake/platform/platform_apple_xcode.cmake b/build_files/cmake/platform/platform_apple_xcode.cmake
+index 31009818..65a019d6 100644
+--- a/build_files/cmake/platform/platform_apple_xcode.cmake
++++ b/build_files/cmake/platform/platform_apple_xcode.cmake
+@@ -19,5 +19,10 @@ if(WITH_APPLE_CROSSPLATFORM)
+     set(APPLE_SDK_CROSSPLATFORM_NAME_LOWER "iphoneos")
+ 
+-    set(OSX_MIN_DEPLOYMENT_TARGET 16.00)
++    set(IOS_MIN_DEPLOYMENT_TARGET "16.0" CACHE STRING "iPhoneOS device deployment target")
++    if(IOS_MIN_DEPLOYMENT_TARGET VERSION_LESS "16.0")
++      message(FATAL_ERROR "The iOS port requires at least iOS 16.0")
++    endif()
++    set(OSX_MIN_DEPLOYMENT_TARGET "${IOS_MIN_DEPLOYMENT_TARGET}")
++    set(CMAKE_XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "${IOS_MIN_DEPLOYMENT_TARGET}")
+     set(APPLE_OS_MINVERSION_CFLAG "-miphoneos-version-min=${OSX_MIN_DEPLOYMENT_TARGET}")
+   # iOS-Simulator arm64
