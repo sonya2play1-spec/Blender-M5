@@ -1,0 +1,111 @@
+name: Blender M5 - Official iPad build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/blender-official.yml'
+permissions:
+  contents: read
+concurrency:
+  group: official-blender-m5
+  cancel-in-progress: false
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 345
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch official Blender source
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          cmake --version
+          git lfs version
+          df -h .
+          GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --single-branch --branch ios https://projects.blender.org/blender/blender.git "$RUNNER_TEMP/blender"
+          cd "$RUNNER_TEMP/blender"
+          git rev-parse HEAD | tee "$RUNNER_TEMP/source-commit.txt"
+          git remote -v
+          git lfs install --local
+          git lfs pull
+          git lfs ls-files | awk '$2 == "-" {print; bad=1} END {exit bad}'
+          cat .gitmodules
+          grep -E '^#define BLENDER_VERSION' source/blender/blenkernel/BKE_blender_version.h || true
+      - name: Fetch official pinned dependencies
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender"
+          for lib in ios_arm64 macos_arm64; do
+            test "$(git ls-tree HEAD "lib/$lib" | awk '{print $1}')" = 160000
+            GIT_LFS_SKIP_SMUDGE=1 git submodule update --init --depth 1 --checkout "lib/$lib"
+            url=$(git -C "lib/$lib" remote get-url origin)
+            case "$url" in https://projects.blender.org/*) ;; *) echo "Unexpected dependency origin: $url"; exit 1;; esac
+            git -C "lib/$lib" lfs pull
+            git -C "lib/$lib" lfs ls-files | awk '$2 == "-" {print; bad=1} END {exit bad}'
+            git -C "lib/$lib" rev-parse HEAD
+          done
+          df -h .
+      - name: Configure official iOS target
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/blender" -B "$RUNNER_TEMP/build_ios" -G Xcode \
+            -DCMAKE_BUILD_TYPE=Release -DAPPLE_TARGET_DEVICE=ios -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee "$RUNNER_TEMP/configure.log"
+          xcodebuild -list -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj"
+          grep -E '^WITH_.*:(BOOL|STRING)=' "$RUNNER_TEMP/build_ios/CMakeCache.txt" | tee "$RUNNER_TEMP/features.txt" || true
+          df -h .
+      - name: Compile and install official Blender
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj" -target install -configuration Release -sdk iphoneos -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build 2>&1 | tee "$RUNNER_TEMP/compile.log" | awk 'NR % 100 == 0 || /error:|BUILD (FAILED|SUCCEEDED)|No space left|Killed/ {print; fflush()}'
+      - name: Package and verify device IPA
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/build_ios/bin/Release/Blender.app"
+          if [ ! -f "$app/Info.plist" ]; then
+            find "$RUNNER_TEMP/build_ios" -name Blender.app -type d -print
+            exit 1
+          fi
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          xcrun lipo -archs "$app/$exe" | grep -qw arm64
+          xcrun vtool -show-build "$app/$exe" | tee "$RUNNER_TEMP/platform.txt"
+          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' "$RUNNER_TEMP/platform.txt"
+          mkdir -p "$RUNNER_TEMP/output/Payload"
+          ditto "$app" "$RUNNER_TEMP/output/Payload/Blender.app"
+          cd "$RUNNER_TEMP/output"
+          /usr/bin/zip -qry -y Blender-M5.ipa Payload
+          unzip -tq Blender-M5.ipa
+          shasum -a 256 Blender-M5.ipa > SHA256.txt
+          cp "$RUNNER_TEMP/source-commit.txt" .
+          cp "$RUNNER_TEMP/features.txt" .
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-M5-unsigned
+          path: |
+            ${{ runner.temp }}/output/Blender-M5.ipa
+            ${{ runner.temp }}/output/SHA256.txt
+            ${{ runner.temp }}/output/source-commit.txt
+            ${{ runner.temp }}/output/features.txt
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Save diagnostic files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: official-blender-diagnostics
+          path: |
+            ${{ runner.temp }}/source-commit.txt
+            ${{ runner.temp }}/configure.log
+            ${{ runner.temp }}/features.txt
+            ${{ runner.temp }}/compile.log
+            ${{ runner.temp }}/platform.txt
+          if-no-files-found: ignore
+          retention-days: 3
