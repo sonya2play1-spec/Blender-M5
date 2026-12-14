@@ -1,0 +1,67 @@
+diff --git a/build_files/cmake/platform/platform_apple.cmake b/build_files/cmake/platform/platform_apple.cmake
+index 1487d450..20c1c336 100644
+--- a/build_files/cmake/platform/platform_apple.cmake
++++ b/build_files/cmake/platform/platform_apple.cmake
+@@ -365,4 +365,8 @@ if(WITH_CODEC_FFMPEG)
+   endif()
+   find_package(FFmpeg)
++  if(APPLE_TARGET_DEVICE STREQUAL "ios")
++    # Keep the actual ordered CMake list for the independent device link test.
++    file(WRITE "${CMAKE_BINARY_DIR}/ffmpeg-libraries.txt" "${FFMPEG_LIBRARIES}\n")
++  endif()
+ endif()
+ 
+@@ -697,5 +701,7 @@ if(PLATFORM_BUNDLED_LIBRARIES)
+   # rpath to the location where install step will copy the shared libraries.
+   set(CMAKE_SKIP_INSTALL_RPATH FALSE)
+-  if(WITH_PYTHON_MODULE OR WITH_APPLE_CROSSPLATFORM)
++  if(WITH_APPLE_CROSSPLATFORM AND IOS_SHARED_PYTHON)
++    list(APPEND CMAKE_INSTALL_RPATH "@executable_path/Frameworks")
++  elseif(WITH_PYTHON_MODULE OR WITH_APPLE_CROSSPLATFORM)
+     list(APPEND CMAKE_INSTALL_RPATH "@loader_path/Assets/lib")
+   else()
+@@ -728,5 +734,5 @@ endif()
+ if(WITH_APPLE_CROSSPLATFORM)
+   if(APPLE_TARGET_IOS)
+-    set(CMAKE_XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
++    set(CMAKE_XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2")
+     set(CMAKE_XCODE_ATTRIBUTE_SUPPORTS_MACCATALYST NO)
+     set(CMAKE_XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD NO)
+diff --git a/source/creator/CMakeLists.txt b/source/creator/CMakeLists.txt
+index eb4f4195..bdf15e87 100644
+--- a/source/creator/CMakeLists.txt
++++ b/source/creator/CMakeLists.txt
+@@ -369,5 +369,10 @@ else()
+       ${LIBDIR}/bzip2/lib/libbz2.a
+     )
+-    list(APPEND LIB ${IOS_PYTHON_STATIC_LIBS})
++    if(NOT IOS_SHARED_PYTHON)
++      list(APPEND LIB ${IOS_PYTHON_STATIC_LIBS})
++    else()
++      # The app and its Python extensions must use the SAME interpreter.
++      list(APPEND PLATFORM_BUNDLED_LIBRARIES "${PYTHON_LIBRARY}")
++    endif()
+ 
+   else()
+@@ -1867,5 +1872,6 @@ elseif(APPLE)
+       DESTINATION ${TARGETDIR_LIB}
+     )
+-    if(WITH_APPLE_CROSSPLATFORM)
++    # Do not query identities or sign a deliberately unsigned staging bundle.
++    if(WITH_APPLE_CROSSPLATFORM AND NOT CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED STREQUAL "NO")
+       message(STATUS "IOS_FIXME: PLATFORM_BUNDLED_LIBRARIES=${PLATFORM_BUNDLED_LIBRARIES}")
+       # Ensure dylibs are signed. We extract the codesigning identity from the system and format it correctly for the signing call.
+@@ -1921,11 +1927,6 @@ elseif(APPLE)
+     )
+     unset(PYTHON_EXECUTABLE_NAME_ONLY)
+-    if(WITH_APPLE_CROSSPLATFORM)
+-    # IOS_FIXME: Unlikely to be required for iOS as user can't run the script.
+-    install(
+-      PROGRAMS ${CMAKE_BINARY_DIR}/release/darwin/scripts/blender-system-info.sh
+-      DESTINATION "Blender.app/"
+-    )
+-    else()
++    # This host shell helper cannot be run on iOS.
++    if(NOT WITH_APPLE_CROSSPLATFORM)
+       install(
+         PROGRAMS ${CMAKE_BINARY_DIR}/release/darwin/scripts/blender-system-info.sh

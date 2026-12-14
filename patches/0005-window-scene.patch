@@ -1,0 +1,170 @@
+diff --git a/intern/ghost/intern/GHOST_SystemIOS.mm b/intern/ghost/intern/GHOST_SystemIOS.mm
+index 1937de87..e9f10ba7 100644
+--- a/intern/ghost/intern/GHOST_SystemIOS.mm
++++ b/intern/ghost/intern/GHOST_SystemIOS.mm
+@@ -45,31 +45,62 @@ void WM_main_loop_body(bContext *C);
+ int main_ios_callback(int argc, const char **argv);
+ 
++/* One Blender session per process. UIKit may reconnect its scene. */
++static UIWindowScene *active_scene = nil;
++UIWindowScene *GHOST_getIOSWindowScene()
++{
++  return active_scene;
++}
++
+ @interface IOSAppDelegate : UIResponder <UIApplicationDelegate>
++@end
++@implementation IOSAppDelegate
++@end
+ 
++@interface IOSSceneDelegate : UIResponder <UIWindowSceneDelegate>
+ @property(strong, nonatomic) UIWindow *window;
+-
+ @end
++@implementation IOSSceneDelegate
+ 
+-@implementation IOSAppDelegate
+-
+-- (BOOL)application:(UIApplication *)application
+-    didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
++- (void)scene:(UIScene *)scene
++    willConnectToSession:(UISceneSession *)session
++                 options:(UISceneConnectionOptions *)options
+ {
+-  main_ios_callback(argc, argv);
+-
+-  return YES;
++  (void)session;
++  if (![scene isKindOfClass:[UIWindowScene class]]) {
++    return;
++  }
++  active_scene = (UIWindowScene *)scene;
++  static bool started = false;
++  if (!started) {
++    started = true;
++    main_ios_callback(argc, argv);
++  }
++  GHOST_SystemIOS *system = static_cast<GHOST_SystemIOS *>(GHOST_ISystem::getSystem());
++  if (system && system->current_active_window_) {
++    self.window = system->current_active_window_->rootWindow;
++    self.window.windowScene = active_scene;
++    [self.window makeKeyAndVisible];
++  }
++  [self scene:scene openURLContexts:options.URLContexts];
+ }
+ 
+-- (BOOL)application:(UIApplication *)application
+-            openURL:(NSURL *)url
+-            options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options
++- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts
+ {
++  (void)scene;
+   GHOST_SystemIOS *system = static_cast<GHOST_SystemIOS *>(GHOST_ISystem::getSystem());
+-
+-  system->handleOpenDocumentRequest(url.path);
+-
+-  return YES;
++  for (UIOpenURLContext *context in contexts) {
++    if (system && context.URL.isFileURL) {
++      system->handleOpenDocumentRequest(context.URL.path);
++    }
++  }
+ }
+ 
++- (void)sceneDidDisconnect:(UIScene *)scene
++{
++  if (active_scene == scene) {
++    active_scene = nil;
++    self.window = nil;
++  }
++}
+ @end
+ 
+diff --git a/intern/ghost/intern/GHOST_WindowIOS.mm b/intern/ghost/intern/GHOST_WindowIOS.mm
+index 56d2ffa6..9d7f860f 100644
+--- a/intern/ghost/intern/GHOST_WindowIOS.mm
++++ b/intern/ghost/intern/GHOST_WindowIOS.mm
+@@ -1370,26 +1370,11 @@ GHOST_WindowIOS::GHOST_WindowIOS(GHOST_SystemIOS *system_ios,
+ 
+   /* Create view controller. */
+-  UIApplication *app = [UIApplication sharedApplication];
+-  GHOST_ASSERT(app, "App not valid");
+-  id<UIApplicationDelegate> app_delegate = [app delegate];
+-  GHOST_ASSERT(app_delegate, "App not valid");
+-
+-  GHOSTUIWindow *ghost_rootWindow = nullptr;
+-
+-  if (full_screen_) {
+-    /* Init window at native res. */
+-    ghost_rootWindow = [[GHOSTUIWindow alloc] init];
+-    [ghost_rootWindow retain];
+-    /* Ensure fullscreen. */
+-    CGRect rect = [UIScreen mainScreen].bounds;
+-    rootWindow.frame = rect;
+-  }
+-  else {
+-    /* Init window at specified size. */
+-    ghost_rootWindow = [[GHOSTUIWindow alloc]
+-        initWithFrame:CGRectMake(left, bottom, width, height)];
+-    [ghost_rootWindow retain];
+-    [ghost_rootWindow setClipsToBounds:YES];
+-  }
++  extern UIWindowScene *GHOST_getIOSWindowScene();
++  UIWindowScene *scene = GHOST_getIOSWindowScene();
++  GHOST_ASSERT(scene, "Blender must start in a connected scene");
++  GHOSTUIWindow *ghost_rootWindow = [[GHOSTUIWindow alloc] initWithWindowScene:scene];
++  ghost_rootWindow.frame = parent_window_ ? CGRectMake(left, bottom, width, height) :
++                                            scene.coordinateSpace.bounds;
++  [ghost_rootWindow setClipsToBounds:YES];
+ 
+   rootWindow = (UIWindow *)ghost_rootWindow;
+diff --git a/release/ios/Blender.app/Info.plist b/release/ios/Blender.app/Info.plist
+index e478b5b7..cd29b077 100644
+--- a/release/ios/Blender.app/Info.plist
++++ b/release/ios/Blender.app/Info.plist
+@@ -26,8 +26,23 @@
+ 		</dict>
+ 	</array>
+-	<key>UILaunchStoryboardName</key>
+-	<string>LaunchScreen</string>
+-	<key>UIMainStoryboardFile</key>
+-	<string>Main</string>
++	<key>UILaunchScreen</key>
++	<dict/>
++	<key>UIApplicationSceneManifest</key>
++	<dict>
++		<key>UIApplicationSupportsMultipleScenes</key>
++		<false/>
++		<key>UISceneConfigurations</key>
++		<dict>
++			<key>UIWindowSceneSessionRoleApplication</key>
++			<array>
++				<dict>
++					<key>UISceneConfigurationName</key>
++					<string>Blender</string>
++					<key>UISceneDelegateClassName</key>
++					<string>IOSSceneDelegate</string>
++				</dict>
++			</array>
++		</dict>
++	</dict>
+ 	<key>CFBundleExecutable</key>
+ 	<string>Blender</string>
+@@ -37,7 +52,9 @@
+ 	<string>Assets/blender_icon.icns</string>
+ 	<key>CFBundleIdentifier</key>
+-	<string>org.blenderfoundation.blender</string>
++	<string>org.sonya2play1.blender-m5</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
++	<key>CFBundleDisplayName</key>
++	<string>Blender M5</string>
+ 	<key>CFBundleName</key>
+ 	<string>Blender</string>
+@@ -98,6 +115,4 @@
+ 		</dict>
+ 	</array>
+-	<key>com.apple.developer.kernel.increased-memory-limit</key>
+-	<true/>
+ </dict>
+ </plist>
