@@ -44,7 +44,7 @@ jobs:
           python3 -m unittest discover -s tests -v
       - name: Identify Xcode, SDKs and pinned inputs
         id: versions
-        run: bash ci/inputs.sh
+        run: bash ci/log.sh toolchain bash ci/inputs.sh
       - name: Restore pinned LFS objects
         id: lfs
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5

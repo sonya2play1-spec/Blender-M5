@@ -32,3 +32,9 @@ test -f "$LIB/python/include/python3.13/Python.h"
 test -f "$LIB/python/lib/libpython3.13.a"
 test -f "$LIB/python/lib/python3.13/site-packages/numpy/_core/include/numpy/arrayobject.h"
 df -h .
+PYTHONPATH=ci python3 - "$LIB/python/lib/python3.13/site-packages/numpy" <<'PYINV'
+from pathlib import Path
+import sys
+from inventory import device_modules
+print('Pinned NumPy extensions', len(device_modules(Path(sys.argv[1]))))
+PYINV
