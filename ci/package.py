@@ -6,6 +6,7 @@ import plistlib
 import re
 import shutil
 import stat
+import sys
 import subprocess as sp
 import zipfile
 
@@ -194,6 +195,32 @@ def zip_check(archive, app):
         check(z.testzip() is None, 'CRC error')
 
 
+def preflight(src, lib):
+    ios = src/'release/ios/Blender.app'
+    for name in ('Info.plist', 'PkgInfo', 'Main.storyboard', 'Assets/blender_icon.icns'):
+        required(ios/name)
+    info = plistlib.loads((ios/'Info.plist').read_bytes())
+    check(info['CFBundleExecutable'] == 'Blender' and
+          info['CFBundleIdentifier'] == 'org.sonya2play1.blender-m5', 'Bundle metadata drift')
+    check(info['UIFileSharingEnabled'] and 'UILaunchScreen' in info, 'Files or launch screen missing')
+    for name in ('COPYING', 'AUTHORS', 'doc/license/GPL-license.txt', 'doc/license/GPL3-license.txt',
+                 'release/license/license.md', 'locale/po/ru.po', 'release/datafiles/startup.blend',
+                 'release/datafiles/colormanagement/config.ocio', 'scripts/modules/bpy/__init__.py',
+                 'assets/brushes/essentials_brushes-gp_draw.blend',
+                 'assets/brushes/essentials_brushes-mesh_sculpt.blend'):
+        required(src/name)
+    for template in ('2D_Animation', 'Sculpting', 'Storyboarding', 'VFX', 'Video_Editing'):
+        required(src/'scripts/startup/bl_app_templates_system'/template/'startup.blend')
+    required(lib/'python/lib/libpython3.13.dylib')
+    for name in ('os.py', 'ssl.py', 'encodings/__init__.py', 'site-packages/numpy/__init__.py',
+                 'site-packages/certifi-2025.4.26.dist-info/licenses/LICENSE'):
+        required(lib/'python/lib/python3.13'/name)
+    check(all(shutil.which(x) for x in ('codesign', 'sips', 'zip', 'unzip', 'xcrun')), 'Packaging tools missing')
+    for name in ('install_name_tool', 'nm', 'otool', 'vtool', 'lipo'):
+        sp.run(['xcrun', '--find', name], check=True)
+    print('Bundle source resources and Apple packaging tools present.')
+
+
 def main():
     d = Path(os.environ['RUNNER_TEMP'])
     log = Path(os.environ['LOG'])
@@ -225,4 +252,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['preflight']:
+        preflight(Path(os.environ['BL']), Path(os.environ['LIB']))
+    else:
+        check(len(sys.argv) == 1, 'Unknown packaging operation')
+        main()

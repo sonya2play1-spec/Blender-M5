@@ -7,7 +7,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'ci'))
 from macho import ARM64, inspect, members, parts
-from verify import libraries, linker, settings
+from verify import baseline, libraries, linker, settings
 from package import installed, zip_check, check_paths
 
 MIN = parts('27.0')
@@ -31,6 +31,14 @@ class Tests(unittest.TestCase):
             files.append(str(f))
         self.files = files
         self.link_inputs = ' '.join(files + [str(self.root/'python/lib/libpython3.13.dylib')])
+
+    def test_baseline_requires_even_unlisted_features(self):
+        cache = dict(line.replace(':BOOL', '').split('=', 1) for line in
+                     (Path(__file__).parents[1]/'ci/features-49321977722.txt').read_text().splitlines())
+        baseline(cache)
+        cache['WITH_FREESTYLE'] = 'OFF'
+        with self.assertRaisesRegex(ValueError, 'WITH_FREESTYLE'):
+            baseline(cache)
 
     def test_device(self):
         self.assertEqual(inspect(obj(), 'dev', MIN, (1,))['min'], MIN)

@@ -4,7 +4,11 @@ base=(-project "$BUILD/Blender.xcodeproj" -configuration Release -sdk iphoneos
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=)
 case "$1" in
   configure)
-    cmake -S "$BL" -B "$BUILD" -G Xcode \
+    cache_dir=""
+    if [[ ${HOST_HIT:-false} == true ]]; then
+      cache_dir="$RUNNER_TEMP/host-tools"
+    fi
+    cmake -DM5_VERIFIED_HOST_DIR:PATH="$cache_dir" -S "$BL" -B "$BUILD" -G Xcode \
       -DCMAKE_BUILD_TYPE=Release -DAPPLE_TARGET_DEVICE=ios -DCMAKE_SYSTEM_NAME=iOS \
       -DCMAKE_PREFIX_PATH="$LIB" -DCMAKE_OSX_ARCHITECTURES=arm64 \
       -DIOS_MIN_DEPLOYMENT_TARGET:STRING="$IOS_MIN" -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_MIN" \
@@ -25,13 +29,11 @@ case "$1" in
     ;;
   host)
     xcodebuild "${base[@]}" -target blender_cross_tools_compile -jobs 2 build
-    dir="$BUILD/build_darwin_tools/Release"
-    for tool in makesdna makesrna msgfmt datatoc shader_tool; do
-      test -x "$dir/bin/$tool"
-      xcrun lipo -archs "$dir/bin/$tool" | grep -qw arm64
-      xcrun vtool -show-build "$dir/bin/$tool" | grep -E 'platform[[:space:]]+MACOS([[:space:]]|$)'
-    done
-    cp "$dir/CMakeCache.txt" "$LOG/host-CMakeCache.txt"
+    if [[ ${HOST_HIT:-false} != true ]]; then
+      bash ci/host.sh record
+    else
+      bash ci/host.sh restore
+    fi
     ;;
   compile)
     xcodebuild "${base[@]}" -target install -jobs 2 build

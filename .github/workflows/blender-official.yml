@@ -65,7 +65,22 @@ jobs:
         run: bash ci/log.sh openal bash ci/openal.sh
       - name: Stage CA roots and link device CPython
         run: bash ci/log.sh interpreter bash ci/interpreter.sh
+      - name: Restore macOS generators with matching build inputs
+        id: hosttools
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/host-tools
+          key: generators-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.versions.outputs.key }}
+      - name: Verify recovered macOS tools before configuring Xcode
+        if: steps.hosttools.outputs.cache-hit == 'true'
+        env:
+          INPUT_DIGEST: ${{ steps.versions.outputs.key }}
+        run: bash ci/log.sh host-recovery bash ci/host.sh restore
+      - name: Check packaging inputs before compiling
+        run: bash ci/log.sh resources python3 ci/package.py preflight
       - name: Configure Blender for the device
+        env:
+          HOST_HIT: ${{ steps.hosttools.outputs.cache-hit }}
         run: bash ci/log.sh configure bash ci/build.sh configure
       - name: Check Xcode flags and link FFmpeg with the CMake list
         run: bash ci/log.sh ffmpeg bash -x ci/preflight.sh ffmpeg
@@ -101,8 +116,18 @@ jobs:
             ${{ runner.temp }}/stage-manifest.json
           key: install-v1-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.versions.outputs.key }}
       - name: Build and verify macOS code generators
+        id: host
+        env:
+          HOST_HIT: ${{ steps.hosttools.outputs.cache-hit }}
+          INPUT_DIGEST: ${{ steps.versions.outputs.key }}
         if: steps.stage.outputs.cache-hit != 'true'
         run: bash ci/log.sh host bash ci/build.sh host
+      - name: Save verified macOS tools before compiling Blender
+        if: steps.host.outputs.cacheable == 'true' && steps.hosttools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/host-tools
+          key: ${{ steps.hosttools.outputs.cache-primary-key }}
       - name: Compile, link and install Blender with Xcode
         if: steps.stage.outputs.cache-hit != 'true'
         run: bash ci/log.sh compile bash ci/build.sh compile

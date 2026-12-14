@@ -41,10 +41,21 @@ def settings(log, minimum, root):
               f'Missing or misplaced {target} in Xcode OTHER_LDFLAGS')
 
 
+def baseline(cache):
+    # All settings previously ON are retained, including settings outside the
+    # hand-written minimum. Do not equate any flag with a working feature.
+    prior = dict(line.split('=', 1) for line in
+                 Path(__file__).with_name('features-49321977722.txt').read_text().splitlines())
+    lost = [key.split(':')[0] for key, value in prior.items()
+            if value == 'ON' and cache.get(key.split(':')[0]) != 'ON']
+    check(not lost, f'Lost baseline settings: {lost}')
+
+
 def configure(log, root, minimum):
     cache = dict(re.findall(r'^([^#:/\n]+):[^=]+=(.*)$', (log/'CMakeCache.txt').read_text(), re.M))
     for key in ('CMAKE_OSX_DEPLOYMENT_TARGET', 'IOS_MIN_DEPLOYMENT_TARGET'):
         check(parts(cache[key]) == parts(minimum), f'Unexpected {key}: {cache[key]}')
+    baseline(cache)
     for feature in MANDATORY:
         check(cache.get('WITH_'+feature) == 'ON', f'Lost required feature WITH_{feature}')
     check(cache.get('APPLE_TARGET_DEVICE') == 'ios', 'CMake did not select device')
