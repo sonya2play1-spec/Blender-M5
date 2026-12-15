@@ -35,7 +35,9 @@ printf '%s\n' '#include <TargetConditionals.h>' \
   xcrun --sdk iphoneos clang++ -isysroot "$sdk" -target "arm64-apple-ios$IOS_MIN" \
     -x c++ - -o "$RUNNER_TEMP/toolchain-test"
 python3 ci/verify.py "$RUNNER_TEMP/toolchain-test"
-echo "key=$(shasum -a 256 "$LOG/environment.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+# Record native host inputs independently of the NumPy/OIDN cache signature.
+bash ci/host-openal.sh
+echo "key=$(shasum -a 256 "$LOG/environment.txt" "$LOG/host-openal.txt" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 shasum -a 256 ci/{package,prepare_testflight}.py > "$LOG/packaging.txt"
 echo "$GITHUB_SHA" > "$LOG/workflow-commit.txt"
 df -h .

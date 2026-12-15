@@ -18,6 +18,12 @@ test ! -L "$host"
 test ! -L "$host/bin"
 (cd "$host" && shasum -a 256 "${tools[@]}" CMakeCache.txt key) | cmp - "$host/SHA256SUMS"
 printf '%s\n' "$INPUT_DIGEST" "$RUNNER_TEMP" | cmp - "$host/key"
+# Verify the host configure consumed the resolved native library and retained audio.
+grep -Fx "OPENAL_LIBRARY:FILEPATH=$M5_HOST_OPENAL_LIBRARY" "$host/CMakeCache.txt"
+grep -Fx "OPENAL_INCLUDE_DIR:PATH=$M5_HOST_OPENAL_INCLUDE_DIR" "$host/CMakeCache.txt"
+grep -Fx "WITH_OPENAL:BOOL=ON" "$host/CMakeCache.txt"
+grep -Fx "WITH_AUDASPACE:BOOL=ON" "$host/CMakeCache.txt"
+# Target feature flags are checked separately after device configure by verify.py.
 for f in "${tools[@]}"; do
   file="$host/$f"
   test -x "$file"
