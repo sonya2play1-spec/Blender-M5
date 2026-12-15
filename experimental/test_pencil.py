@@ -14,8 +14,8 @@ added = '\n'.join(line[1:] for line in path.read_text().splitlines()
                   if line.startswith(('+', ' ')) and not line.startswith('+++'))
 
 
-def event(kind='MOUSEMOVE', value='NOTHING', pressure=0.0, tablet=True):
-    return NS(type=kind, value=value, pressure=pressure, is_tablet=tablet, tilt=(0.4, -0.5))
+def event(kind='MOUSEMOVE', value='NOTHING', pressure=0.0, tablet=True, sensor=True):
+    return NS(type=kind, value=value, pressure=pressure, is_tablet=tablet, has_tablet_pressure=sensor, tilt=(0.4, -0.5))
 
 
 class Pencil(unittest.TestCase):
@@ -55,6 +55,22 @@ class Pencil(unittest.TestCase):
 
     def test_finger(self):
         self.assertEqual(self.push('LEFTMOUSE', 'PRESS', tablet=False), {'CANCELLED'})
+        self.clean()
+
+    def test_ramp_and_no_pressure_mode(self):
+        for _stroke in range(3):
+            self.push('LEFTMOUSE', 'PRESS', 0.1)
+            for value in (0.4, 0.9, 0.2):
+                self.push('INBETWEEN_MOUSEMOVE', pressure=value)
+            result = self.push('LEFTMOUSE', 'RELEASE')
+        self.assertEqual(result, {'FINISHED'})
+        self.assertEqual(self.op._profiles, ['0.100 → 0.400 → 0.900 → 0.200'] * 3)
+        self.clean()
+
+    def test_no_sensor(self):
+        self.assertEqual(self.push('LEFTMOUSE', 'PRESS', sensor=False), {'CANCELLED'})
+        self.assertIn('без физического нажима', self.op.report.call_args[0][1])
+        self.assertEqual(self.op._count, 0)
         self.clean()
 
     def test_interruption(self):
