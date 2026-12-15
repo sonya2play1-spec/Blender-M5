@@ -1,0 +1,14 @@
+diff --git a/build_files/cmake/platform/platform_apple.cmake b/build_files/cmake/platform/platform_apple.cmake
+index 79b1287e..1487d450 100644
+--- a/build_files/cmake/platform/platform_apple.cmake
++++ b/build_files/cmake/platform/platform_apple.cmake
+@@ -352,5 +352,8 @@ if(WITH_CODEC_FFMPEG)
+   # Frameworks required by libavfilter, using legacy macOS CGL
+   string(APPEND PLATFORM_LINKFLAGS " -framework CoreImage -framework OpenGL")
+-  if(EXISTS ${LIBDIR}/ffmpeg/lib/libaom.a)
++  if(EXISTS ${LIBDIR}/ffmpeg/lib/libx265.a OR EXISTS ${LIBDIR}/x265/lib/libx265.a)
++    list(APPEND FFMPEG_FIND_COMPONENTS x265)
++  endif()
++  if(EXISTS ${LIBDIR}/ffmpeg/lib/libaom.a OR EXISTS ${LIBDIR}/aom/lib/libaom.a)
+     list(APPEND FFMPEG_FIND_COMPONENTS aom)
+   endif()

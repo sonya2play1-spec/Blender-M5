@@ -1,0 +1,34 @@
+--- a/build_files/cmake/platform/platform_apple.cmake
++++ b/build_files/cmake/platform/platform_apple.cmake
+@@ -89,4 +89,18 @@
+   get_filename_component(CMAKE_BIN_DIRECTORY "${CMAKE_COMMAND}" DIRECTORY)
++  # Resolve the macOS library separately from the iPhoneOS build. The host
++  # generators inherit feature flags, not device SDK paths or Xcode's SDKROOT.
++  if(NOT M5_VERIFIED_HOST_DIR AND WITH_OPENAL AND DEFINED ENV{M5_HOST_OPENAL_LIBRARY})
++    if(NOT IS_DIRECTORY "$ENV{M5_HOST_SDK}" OR
++       NOT EXISTS "$ENV{M5_HOST_OPENAL_LIBRARY}" OR
++       NOT EXISTS "$ENV{M5_HOST_OPENAL_INCLUDE_DIR}/al.h")
++      message(FATAL_ERROR "Invalid macOS OpenAL inputs for Blender host generators")
++    endif()
++    string(APPEND CMAKE_TOOLS_ARGS
++      " -DCMAKE_OSX_SYSROOT:PATH=\"$ENV{M5_HOST_SDK}\""
++      " -DOPENAL_LIBRARY:FILEPATH=\"$ENV{M5_HOST_OPENAL_LIBRARY}\""
++      " -DOPENAL_INCLUDE_DIR:PATH=\"$ENV{M5_HOST_OPENAL_INCLUDE_DIR}\""
++    )
++  endif()
+   if(M5_VERIFIED_HOST_DIR)
+     # This directory contains just the five macOS generators and their build evidence.
+     # Fail on changes between configure and consumption by Xcode.
+@@ -102,7 +116,11 @@
+   else()
+     add_custom_target(blender_cross_tools_compile
+       COMMENT "\n---------------------------\n Building Cross Compile Tools\n"
+-      COMMAND env -i PATH="${CMAKE_BIN_DIRECTORY}:$ENV{PATH}" BUILD_CMAKE_ARGS=${CMAKE_TOOLS_ARGS} BUILD_DIR=${CROSSCOMPILE_TOOLDIR} make tools
++      COMMAND /usr/bin/env -i "HOME=$ENV{HOME}"
++        "PATH=${CMAKE_BIN_DIRECTORY}:$ENV{PATH}"
++        "BUILD_CMAKE_ARGS=${CMAKE_TOOLS_ARGS}"
++        "BUILD_DIR=${CROSSCOMPILE_TOOLDIR}" make tools
+       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
++      VERBATIM
+     )
+   endif()

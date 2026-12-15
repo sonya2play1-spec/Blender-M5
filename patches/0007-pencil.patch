@@ -1,0 +1,949 @@
+diff --git a/intern/ghost/GHOST_Types.hh b/intern/ghost/GHOST_Types.hh
+index 962a8db..7cd8dbd 100644
+--- a/intern/ghost/GHOST_Types.hh
++++ b/intern/ghost/GHOST_Types.hh
+@@ -188,5 +188,7 @@ enum GHOST_TTabletMode {
+   GHOST_kTabletModeNone = 0,
+   GHOST_kTabletModeStylus,
+-  GHOST_kTabletModeEraser
++  GHOST_kTabletModeEraser,
++  GHOST_kTabletModeStylusWithoutPressure,
++  GHOST_kTabletModeFingerNavigation,
+ };
+ 
+diff --git a/intern/ghost/intern/GHOST_SystemIOS.mm b/intern/ghost/intern/GHOST_SystemIOS.mm
+index 1937de8..1b97d68 100644
+--- a/intern/ghost/intern/GHOST_SystemIOS.mm
++++ b/intern/ghost/intern/GHOST_SystemIOS.mm
+@@ -563,17 +563,8 @@ GHOST_TSuccess GHOST_SystemIOS::disposeContext(GHOST_IContext *context)
+ }
+ 
+-/**
+- * \note : returns 0,0 on ios as no cursor is present.
+- * TODO: If external mouse or trackpad is connected, we can query cursor position.
+- */
+-GHOST_TSuccess GHOST_SystemIOS::getCursorPosition(int32_t & /*x*/, int32_t & /*y*/) const
++GHOST_TSuccess GHOST_SystemIOS::getCursorPosition(int32_t &x, int32_t &y) const
+ {
+-  /* iOS Passthrough. */
+-  GHOST_IWindow *window = this->window_manager_->getActiveWindow();
+-  if (!window) {
+-    return GHOST_kFailure;
+-  }
+-  // GHOST_ASSERT(FALSE,"GHOST_SystemIOS::getCursorPosition unsupported on iOS");
+-  return GHOST_kSuccess;
++  const auto *window = static_cast<const GHOST_WindowIOS *>(window_manager_->getActiveWindow());
++  return window ? window->readCursor(x, y) : GHOST_kFailure;
+ }
+ 
+@@ -588,4 +579,5 @@ GHOST_TSuccess GHOST_SystemIOS::setCursorPosition(int32_t x, int32_t y)
+     return GHOST_kFailure;
+ 
++  window->rememberCursor(x, y);
+   pushEvent(std::make_unique<GHOST_EventCursor>(
+       getMilliSeconds(), GHOST_kEventCursorMove, window, x, y, window->getTabletData()));
+diff --git a/intern/ghost/intern/GHOST_WindowIOS.hh b/intern/ghost/intern/GHOST_WindowIOS.hh
+index 156d8e5..04cb8d5 100644
+--- a/intern/ghost/intern/GHOST_WindowIOS.hh
++++ b/intern/ghost/intern/GHOST_WindowIOS.hh
+@@ -267,4 +267,7 @@ class GHOST_WindowIOS : public GHOST_Window {
+ 
+  protected:
++  int32_t cursor_x_ = 0;
++  int32_t cursor_y_ = 0;
++  bool cursor_known_ = false;
+   /**
+    * \param type: The type of rendering context create.
+@@ -335,4 +338,7 @@ class GHOST_WindowIOS : public GHOST_Window {
+   }
+   CGPoint scalePointToWindow(CGPoint &point);
++  void rememberCursor(int32_t x, int32_t y);
++  GHOST_TSuccess readCursor(int32_t &x, int32_t &y) const;
++  void forgetCursor();
+ 
+   void beginFrame();
+diff --git a/intern/ghost/intern/GHOST_WindowIOS.mm b/intern/ghost/intern/GHOST_WindowIOS.mm
+index 9d7f860..c5f4950 100644
+--- a/intern/ghost/intern/GHOST_WindowIOS.mm
++++ b/intern/ghost/intern/GHOST_WindowIOS.mm
+@@ -22,4 +22,6 @@
+ #import <UIKit/UIPencilInteraction.h>
+ 
++#include <algorithm>
++#include <cmath>
+ #include <unordered_map>
+ 
+@@ -71,5 +73,5 @@ typedef struct UserInputEvent {
+   void add_event(EventTypes event_type)
+   {
+-    GHOST_ASSERT(num_events <= sizeof(event_list) / sizeof(*event_list),
++    GHOST_ASSERT(num_events < sizeof(event_list) / sizeof(*event_list),
+                  "add_event: Failed to add event");
+     event_list[num_events] = event_type;
+@@ -249,4 +251,8 @@ typedef struct UserInputEvent {
+   /* Data from the Apple pencil */
+   UITouch *current_pencil_touch;
++  uint64_t last_pencil_msec;
++  bool finger_drag_active;
++  bool pencil_without_pressure;
++  UILongPressGestureRecognizer *context_press;
+   GHOST_TabletData tablet_data;
+   bool last_tap_with_pencil;
+@@ -276,4 +282,7 @@ typedef struct UserInputEvent {
+ /* Gesture recognizers. */
+ - (void)registerGestureRecognizers;
++- (void)cancelPencilStroke;
++- (void)endFingerDrag;
++- (void)detachInput;
+ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+     shouldRecognizeSimultaneouslyWithGestureRecognizer:
+@@ -306,4 +315,10 @@ typedef struct UserInputEvent {
+   toolbar = nil;
+   last_tap_with_pencil = false;
++  last_pencil_msec = 0;
++  finger_drag_active = false;
++  [NSNotificationCenter.defaultCenter addObserver:self
++                                         selector:@selector(onInputInterruption:)
++                                             name:UIApplicationWillResignActiveNotification
++                                           object:nil];
+   external_keyboard_connected = [GCKeyboard coalescedKeyboard] != nil;
+ 
+@@ -346,11 +361,21 @@ typedef struct UserInputEvent {
+   tap_gesture_recognizer.delegate = self;
+   tap_gesture_recognizer.cancelsTouchesInView = false;
+-  tap_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypePencil), @(UITouchTypeDirect) ];
++  tap_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   [window->getView() addGestureRecognizer:tap_gesture_recognizer];
+ 
++  context_press = [[UILongPressGestureRecognizer alloc]
++      initWithTarget:self action:@selector(handleContextPress:)];
++  context_press.minimumPressDuration = 0.55;
++  context_press.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
++  context_press.delegate = self;
++  [window->getView() addGestureRecognizer:context_press];
++  [tap_gesture_recognizer requireGestureRecognizerToFail:context_press];
++  [context_press release];
++
+   /* Two-finger tap gesture recognizer. */
+   tap2f_gesture_recognizer = [[GHOSTUITapGestureRecognizer alloc]
+       initWithTarget:self
+               action:@selector(handleTap2F:)];
++  tap2f_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   tap2f_gesture_recognizer.delegate = self;
+   tap2f_gesture_recognizer.cancelsTouchesInView = false;
+@@ -363,4 +388,5 @@ typedef struct UserInputEvent {
+       initWithTarget:self
+               action:@selector(handleTap3F:)];
++  tap3f_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   tap3f_gesture_recognizer.delegate = self;
+   tap3f_gesture_recognizer.cancelsTouchesInView = false;
+@@ -373,4 +399,5 @@ typedef struct UserInputEvent {
+       initWithTarget:self
+               action:@selector(handleTap4F:)];
++  tap4f_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   tap4f_gesture_recognizer.delegate = self;
+   tap4f_gesture_recognizer.cancelsTouchesInView = false;
+@@ -388,6 +415,6 @@ typedef struct UserInputEvent {
+   pan_gesture_recognizer.minimumNumberOfTouches = 1;
+   pan_gesture_recognizer.maximumNumberOfTouches = 1;
+-  /* Allow finger and pencil. */
+-  pan_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypePencil), @(UITouchTypeDirect) ];
++  /* Pencil contacts have their own tablet event stream. */
++  pan_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   [window->getView() addGestureRecognizer:pan_gesture_recognizer];
+ 
+@@ -396,4 +423,5 @@ typedef struct UserInputEvent {
+       initWithTarget:self
+               action:@selector(handlePan2f:)];
++  pan2f_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   pan2f_gesture_recognizer.delegate = self;
+   pan2f_gesture_recognizer.cancelsTouchesInView = false;
+@@ -407,4 +435,5 @@ typedef struct UserInputEvent {
+       initWithTarget:self
+               action:@selector(handleZoom:)];
++  zoom_gesture_recognizer.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   zoom_gesture_recognizer.delegate = self;
+   zoom_gesture_recognizer.cancelsTouchesInView = false;
+@@ -416,4 +445,5 @@ typedef struct UserInputEvent {
+               action:@selector(handleEdgeSwipe:)];
+   edge_swipe_left.edges = UIRectEdgeLeft;
++  edge_swipe_left.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   edge_swipe_left.delegate = self;
+   [window->getView() addGestureRecognizer:edge_swipe_left];
+@@ -423,4 +453,5 @@ typedef struct UserInputEvent {
+               action:@selector(handleEdgeSwipe:)];
+   edge_swipe_right.edges = UIRectEdgeRight;
++  edge_swipe_right.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+   edge_swipe_right.delegate = self;
+   [window->getView() addGestureRecognizer:edge_swipe_right];
+@@ -458,4 +489,5 @@ typedef struct UserInputEvent {
+       switch (event_type) {
+         case UserInputEvent::EventTypes::CURSOR_MOVE:
++          window->rememberCursor(event_info.location.x, event_info.location.y);
+           system->pushEvent(std::make_unique<GHOST_EventCursor>(system->getMilliSeconds(),
+                                                                 GHOST_kEventCursorMove,
+@@ -513,5 +545,5 @@ typedef struct UserInputEvent {
+           break;
+         case UserInputEvent::EventTypes::PENCIL_TAP:
+-          /* Simulate clicking with the right mouse button. */
++          /* A context click needs a balanced release even when there is no further input. */
+           system->pushEvent(std::make_unique<GHOST_EventButton>(system->getMilliSeconds(),
+                                                                 GHOST_kEventButtonDown,
+@@ -519,4 +551,9 @@ typedef struct UserInputEvent {
+                                                                 GHOST_kButtonMaskRight,
+                                                                 tablet_data));
++          system->pushEvent(std::make_unique<GHOST_EventButton>(system->getMilliSeconds(),
++                                                                GHOST_kEventButtonUp,
++                                                                window,
++                                                                GHOST_kButtonMaskRight,
++                                                                tablet_data));
+           break;
+         default:
+@@ -537,78 +574,239 @@ typedef struct UserInputEvent {
+     return YES;
+   }
+-  if (gestureRecognizer == pan_gesture_recognizer &&
+-      otherGestureRecognizer == zoom_gesture_recognizer)
++  return gestureRecognizer == zoom_gesture_recognizer &&
++         otherGestureRecognizer == pan2f_gesture_recognizer;
++}
++
++- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch
++{
++  if (!window || (touch.type == UITouchTypePencil && recognizer != hover_gesture_recognizer)) {
++    return NO;
++  }
++  if (recognizer == tap_gesture_recognizer || recognizer == pan_gesture_recognizer ||
++      recognizer == context_press)
+   {
+-    return YES;
++    return current_pencil_touch == nil && touch.view == window->getView();
+   }
+-  return NO;
++  return touch.view == window->getView();
+ }
+ 
+-/* Override touch methods to capture the UITouch object. */
+-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++- (void)handleContextPress:(UILongPressGestureRecognizer *)sender
+ {
+-  [super touchesBegan:touches withEvent:event];
++  if (sender.state == UIGestureRecognizerStateBegan && !current_pencil_touch && !finger_drag_active) {
++    CGPoint point = [sender locationInView:window->getView()];
++    CGPoint scaled = window->scalePointToWindow(point);
++    tablet_data = GHOST_TABLET_DATA_NONE;
++    UserInputEvent input(&scaled, nullptr, nullptr, false);
++    input.add_event(UserInputEvent::EventTypes::CURSOR_MOVE);
++    input.add_event(UserInputEvent::EventTypes::PENCIL_TAP);
++    [self generateUserInputEvents:input];
++  }
++}
+ 
+-  for (UITouch *touch in touches) {
+-    if (touch.type == UITouchTypePencil) {
+-      current_pencil_touch = touch;
+-      break;
++/* All contact decisions are scoped to this window and its active UITouch identity. */
++enum class IOSPencilAction { Ignore, Begin, Move, End, Cancel };
++
++static IOSPencilAction ios_pencil_action(bool pencil,
++                                         bool on_canvas,
++                                         bool active,
++                                         bool same,
++                                         UITouchPhase phase)
++{
++  if (!pencil) {
++    return IOSPencilAction::Ignore;
++  }
++  if (phase == UITouchPhaseBegan) {
++    return !active && on_canvas ? IOSPencilAction::Begin : IOSPencilAction::Ignore;
++  }
++  if (active && same) {
++    switch (phase) {
++      case UITouchPhaseMoved: return IOSPencilAction::Move;
++      case UITouchPhaseEnded: return IOSPencilAction::End;
++      case UITouchPhaseCancelled: return IOSPencilAction::Cancel;
++      default: break;
+     }
+   }
++  return IOSPencilAction::Ignore;
+ }
+ 
+-/* Get updated tablet data. */
+-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++/* azimuthUnitVectorInView already uses the local view axes. Positive Y is toward the user. */
++static float ios_tilt_component(double direction, double altitude)
+ {
+-  [super touchesMoved:touches withEvent:event];
++  if (!std::isfinite(direction) || !std::isfinite(altitude)) {
++    return 0.0f;
++  }
++  return float(std::clamp(direction, -1.0, 1.0) * std::cos(std::clamp(altitude, 0.0, M_PI_2)));
++}
+ 
+-  /* Check if one of the touches was from a pencil. */
+-  if (current_pencil_touch) {
+-    /* Iterate through all pencil touches. */
+-    for (UITouch *touch in touches) {
+-      if (touch.type == UITouchTypePencil) {
+-        current_pencil_touch = touch;
++static uint64_t ios_sample_time(uint64_t now, uint64_t previous, double uptime, double timestamp)
++{
++  double age = uptime - timestamp;
++  if (!std::isfinite(age) || age < 0.0) {
++    age = 0.0;
++  }
++  const uint64_t elapsed = age >= double(now) / 1000.0 ? now : uint64_t(age * 1000.0);
++  return std::max(previous, now - elapsed);
++}
+ 
+-        tablet_data.Active = GHOST_kTabletModeStylus;
++/* Preserve the native force interval. Blender applies its configured wm_pressure_curve later. */
++static float ios_normalized_pressure(double force, double maximum)
++{
++  if (!std::isfinite(maximum) || maximum <= 0.0 || !std::isfinite(force)) {
++    return 0.0f;
++  }
++  return float(std::clamp(force / maximum, 0.0, 1.0));
++}
+ 
+-        /* Map apple pessure Range to Blender range: 0.0 (not touching) to 1.0 (full pressure). */
+-        tablet_data.Pressure = current_pencil_touch.force /
+-                               current_pencil_touch.maximumPossibleForce;
++- (void)emitPencilSample:(UITouch *)sample phase:(UITouchPhase)phase
++{
++  CGPoint location = [sample preciseLocationInView:window->getView()];
++  CGPoint scaled = window->scalePointToWindow(location);
++  const CGVector direction = [sample azimuthUnitVectorInView:window->getView()];
++  tablet_data = GHOST_TABLET_DATA_NONE;
++  const bool pencil_has_pressure = !pencil_without_pressure && std::isfinite(sample.maximumPossibleForce) &&
++                                   sample.maximumPossibleForce > 0.0;
++  tablet_data.Active = pencil_has_pressure ? GHOST_kTabletModeStylus :
++                                           GHOST_kTabletModeStylusWithoutPressure;
++  if (pencil_has_pressure) {
++    tablet_data.Pressure = phase == UITouchPhaseEnded ? 0.0f :
++                           ios_normalized_pressure(sample.force, sample.maximumPossibleForce);
++  }
++  tablet_data.Xtilt = ios_tilt_component(direction.dx, sample.altitudeAngle);
++  tablet_data.Ytilt = ios_tilt_component(direction.dy, sample.altitudeAngle);
++
++  last_pencil_msec = ios_sample_time(system->getMilliSeconds(),
++                                    last_pencil_msec,
++                                    NSProcessInfo.processInfo.systemUptime,
++                                    sample.timestamp);
++  int32_t previous_x, previous_y;
++  if (phase != UITouchPhaseEnded || window->readCursor(previous_x, previous_y) != GHOST_kSuccess ||
++      previous_x != int32_t(scaled.x) || previous_y != int32_t(scaled.y))
++  {
++    window->rememberCursor(scaled.x, scaled.y);
++    system->pushEvent(std::make_unique<GHOST_EventCursor>(
++        last_pencil_msec, GHOST_kEventCursorMove, window, scaled.x, scaled.y, tablet_data));
++  }
++  if (phase == UITouchPhaseBegan || phase == UITouchPhaseEnded) {
++    const auto type = phase == UITouchPhaseBegan ? GHOST_kEventButtonDown : GHOST_kEventButtonUp;
++    system->pushEvent(std::make_unique<GHOST_EventButton>(
++        last_pencil_msec, type, window, GHOST_kButtonMaskLeft, tablet_data));
++  }
++}
+ 
+-        CGFloat azimuthAngle = [current_pencil_touch azimuthAngleInView:window->getView()];
+-        CGFloat altitudeAngle = [current_pencil_touch altitudeAngle];
++- (void)cancelPencilStroke
++{
++  if (!current_pencil_touch) {
++    return;
++  }
++  current_pencil_touch = nil;
++  tablet_data.Pressure = 0.0f;
++  const uint64_t now = system->getMilliSeconds();
++  /* Abort the modal operation before releasing the stylus. Never dereference a retired touch. */
++  for (const auto type : {GHOST_kEventKeyDown, GHOST_kEventKeyUp}) {
++    system->pushEvent(std::make_unique<GHOST_EventKey>(
++        now, type, window, GHOST_kKeyEsc, false, nullptr));
++  }
++  system->pushEvent(std::make_unique<GHOST_EventButton>(
++      now, GHOST_kEventButtonUp, window, GHOST_kButtonMaskLeft, tablet_data));
++  tablet_data = GHOST_TABLET_DATA_NONE;
++}
+ 
+-        /* Calculate the maximum possible tilt (1.0) when altitude is 0. */
+-        CGFloat maxTilt = cos(0);
++- (void)endFingerDrag
++{
++  if (finger_drag_active) {
++    system->pushEvent(std::make_unique<GHOST_EventButton>(system->getMilliSeconds(),
++                                                          GHOST_kEventButtonUp,
++                                                          window,
++                                                          GHOST_kButtonMaskLeft,
++                                                          GHOST_TABLET_DATA_NONE));
++    finger_drag_active = false;
++  }
++}
+ 
+-        /* Convert to x and y tilt - range -1.0 (left) to +1.0 (right). */
+-        tablet_data.Xtilt = sin(azimuthAngle) * cos(altitudeAngle) / maxTilt;
+-        tablet_data.Ytilt = -cos(azimuthAngle) * cos(altitudeAngle) / maxTilt;
+-        IOS_INPUT_LOG(
+-            @"TABLET: X:%f,Y:%f,P:%f", tablet_data.Xtilt, tablet_data.Ytilt, tablet_data.Pressure);
+-        break;
+-      }
+-    }
++- (void)onInputInterruption:(NSNotification *)notification
++{
++  (void)notification;
++  [self cancelPencilStroke];
++  [self endFingerDrag];
++  if (window) {
++    window->forgetCursor();
+   }
+ }
+ 
+-/* Reset tablet data. */
+-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++- (void)detachInput
+ {
+-  [super touchesEnded:touches withEvent:event];
++  [NSNotificationCenter.defaultCenter removeObserver:self];
++  /* Events for a disposed GHOST window must never enter the queue. */
+   current_pencil_touch = nil;
+-  tablet_data = GHOST_TABLET_DATA_NONE;
++  finger_drag_active = false;
++  system = nullptr;
++  window = nullptr;
++}
++
++/* Observe only Pencil contacts that began on Blender's Metal view. UIKit still
++ * receives the original events for system interaction and non-canvas controls. */
++- (void)sendEvent:(UIEvent *)event
++{
++  if (window && system && event.type == UIEventTypeTouches) {
++    for (UITouch *touch in event.allTouches) {
++      const IOSPencilAction action = ios_pencil_action(touch.type == UITouchTypePencil,
++                                                       touch.view == window->getView(),
++                                                       current_pencil_touch != nil,
++                                                       touch == current_pencil_touch,
++                                                       touch.phase);
++      switch (action) {
++        case IOSPencilAction::Begin:
++          [self endFingerDrag];
++          current_pencil_touch = touch;
++          last_tap_with_pencil = true;
++          pencil_without_pressure =
++              [NSUserDefaults.standardUserDefaults boolForKey:@"M5PencilWithoutPressure"];
++          [self emitPencilSample:touch phase:UITouchPhaseBegan];
++          break;
++        case IOSPencilAction::Move: {
++          NSArray<UITouch *> *samples = [event coalescedTouchesForTouch:touch];
++          if (samples.count) {
++            for (UITouch *sample in samples) {
++              [self emitPencilSample:sample phase:UITouchPhaseMoved];
++            }
++          }
++          else {
++            [self emitPencilSample:touch phase:UITouchPhaseMoved];
++          }
++          break;
++        }
++        case IOSPencilAction::End:
++          [self emitPencilSample:touch phase:UITouchPhaseEnded];
++          current_pencil_touch = nil;
++          tablet_data = GHOST_TABLET_DATA_NONE;
++          break;
++        case IOSPencilAction::Cancel:
++          [self cancelPencilStroke];
++          break;
++        case IOSPencilAction::Ignore:
++          break;
++      }
++    }
++  }
++  [super sendEvent:event];
+ }
+ 
+-/* Reset tablet data. */
+ - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
+ {
++  if (current_pencil_touch && [touches containsObject:current_pencil_touch]) {
++    [self cancelPencilStroke];
++  }
+   [super touchesCancelled:touches withEvent:event];
+-  current_pencil_touch = nil;
+-  tablet_data = GHOST_TABLET_DATA_NONE;
+ }
+ 
+ - (void)handleTap:(GHOSTUITapGestureRecognizer *)sender
+ {
++  if (current_pencil_touch || !window) {
++    return;
++  }
++  tablet_data = GHOST_TABLET_DATA_NONE;
++  if ([NSUserDefaults.standardUserDefaults boolForKey:@"M5DisableFingerBrush"]) {
++    tablet_data.Active = GHOST_kTabletModeFingerNavigation;
++  }
+   CGPoint touch_point = [sender getScaledTouchPoint:window];
+   last_tap_with_pencil = current_pencil_touch ? true : false;
+@@ -627,4 +825,7 @@ typedef struct UserInputEvent {
+ - (void)handleTap2F:(GHOSTUITapGestureRecognizer *)sender
+ {
++  if (!window || current_pencil_touch) {
++    return;
++  }
+   if (sender.state != UIGestureRecognizerStateEnded) {
+     return;
+@@ -642,4 +843,7 @@ typedef struct UserInputEvent {
+ - (void)handleTap3F:(GHOSTUITapGestureRecognizer *)sender
+ {
++  if (!window || current_pencil_touch) {
++    return;
++  }
+   if (sender.state != UIGestureRecognizerStateEnded) {
+     return;
+@@ -657,4 +861,7 @@ typedef struct UserInputEvent {
+ - (void)handleTap4F:(GHOSTUITapGestureRecognizer *)sender
+ {
++  if (!window || current_pencil_touch) {
++    return;
++  }
+   if (sender.state != UIGestureRecognizerStateEnded) {
+     return;
+@@ -672,4 +879,11 @@ typedef struct UserInputEvent {
+ - (void)handlePan:(GHOSTUIPanGestureRecognizer *)sender
+ {
++  if (current_pencil_touch || !window) {
++    return;
++  }
++  tablet_data = GHOST_TABLET_DATA_NONE;
++  if ([NSUserDefaults.standardUserDefaults boolForKey:@"M5DisableFingerBrush"]) {
++    tablet_data.Active = GHOST_kTabletModeFingerNavigation;
++  }
+   CGPoint touch_point = [sender getScaledTouchPoint:window];
+   CGPoint translation = [sender getScaledTranslation:window];
+@@ -681,7 +895,11 @@ typedef struct UserInputEvent {
+       sender.state == UIGestureRecognizerStateChanged)
+   {
++    if (sender.state == UIGestureRecognizerStateChanged && !finger_drag_active) {
++      return;
++    }
+     /* Register initial click for click and drag support. */
+     if (sender.state == UIGestureRecognizerStateBegan) {
+-      /* Set inital translation */
++      finger_drag_active = true;
++      /* Set initial translation. */
+       [sender setCachedTranslation:translation];
+       event_info.add_event(UserInputEvent::EventTypes::CURSOR_MOVE);
+@@ -705,10 +923,9 @@ typedef struct UserInputEvent {
+   }
+ 
+-  /* Mouse release for pan. */
+   if (sender.state == UIGestureRecognizerStateEnded ||
+       sender.state == UIGestureRecognizerStateCancelled ||
+       sender.state == UIGestureRecognizerStateFailed)
+   {
+-    event_info.add_event(UserInputEvent::EventTypes::LEFT_BUTTON_UP);
++    [self endFingerDrag];
+   }
+   [self generateUserInputEvents:event_info];
+@@ -749,4 +966,7 @@ typedef struct UserInputEvent {
+ - (void)handleEdgeSwipe:(UIScreenEdgePanGestureRecognizer *)gesture
+ {
++  if (!window || current_pencil_touch) {
++    return;
++  }
+   if (gesture.state != UIGestureRecognizerStateEnded) {
+     return;
+@@ -776,4 +996,8 @@ typedef struct UserInputEvent {
+ - (void)handleHover:(GHOSTUIHoverGestureRecognizer *)sender
+ {
++  if (current_pencil_touch || !window) {
++    return;
++  }
++  tablet_data = GHOST_TABLET_DATA_NONE;
+   if (sender.state == UIGestureRecognizerStateBegan ||
+       sender.state == UIGestureRecognizerStateChanged)
+@@ -781,5 +1005,7 @@ typedef struct UserInputEvent {
+     /* Tablet needs to be set to stylus mode because we need
+      * wmTabletData.is_motion_absolute set to true. */
+-    tablet_data.Active = GHOST_kTabletModeStylus;
++    tablet_data.Active = [NSUserDefaults.standardUserDefaults boolForKey:@"M5PencilWithoutPressure"] ?
++                             GHOST_kTabletModeStylusWithoutPressure : GHOST_kTabletModeStylus;
++    tablet_data.Pressure = 0.0f;
+     CGPoint hover_point = [sender getScaledTouchPoint:window];
+     /* Add cursor move event. */
+@@ -838,4 +1064,7 @@ typedef struct UserInputEvent {
+ - (void)pencilInteractionDidTap:(UIPencilInteraction *)interaction
+ {
++  if (current_pencil_touch || !window) {
++    return;
++  }
+   UserInputEvent event_info(nullptr, nullptr, nullptr, true);
+   event_info.add_event(UserInputEvent::EventTypes::PENCIL_TAP);
+@@ -1473,4 +1702,5 @@ GHOST_WindowIOS::~GHOST_WindowIOS()
+   /* Release window. */
+   if (rootWindow) {
++    [(GHOSTUIWindow *)rootWindow detachInput];
+     [rootWindow release];
+     rootWindow = nil;
+@@ -1592,12 +1822,8 @@ void GHOST_WindowIOS::getClientBounds(GHOST_Rect &bounds) const
+   GHOST_ASSERT(getValid(), "GHOST_WindowIOS::getWindowBounds(): window invalid");
+ 
+-  CGRect screenRect = rootWindow.frame;
+-  CGFloat scale = [UIScreen mainScreen].scale;
+-  CGFloat screenWidth = screenRect.size.width * scale;
+-  CGFloat screenHeight = screenRect.size.height * scale;
+-
+-  bounds.b_ = screenHeight;
++  const CGSize pixels = metal_view_.drawableSize;
++  bounds.b_ = pixels.height;
+   bounds.l_ = 0;
+-  bounds.r_ = screenWidth;
++  bounds.r_ = pixels.width;
+   bounds.t_ = 0;
+ }
+@@ -1841,5 +2067,6 @@ CGSize GHOST_WindowIOS::getNativeWindowSize()
+ float GHOST_WindowIOS::getWindowScaleFactor()
+ {
+-  return [[UIScreen mainScreen] scale];
++  const CGFloat scale = metal_view_.contentScaleFactor;
++  return scale > 0.0 ? scale : [[UIScreen mainScreen] scale];
+ }
+ 
+@@ -1920,9 +2147,39 @@ void GHOST_WindowIOS::resignKeyWindow()
+ }
+ 
++void GHOST_WindowIOS::rememberCursor(int32_t x, int32_t y)
++{
++  cursor_x_ = x;
++  cursor_y_ = y;
++  cursor_known_ = true;
++}
++
++GHOST_TSuccess GHOST_WindowIOS::readCursor(int32_t &x, int32_t &y) const
++{
++  if (!cursor_known_) {
++    return GHOST_kFailure;
++  }
++  x = cursor_x_;
++  y = cursor_y_;
++  return GHOST_kSuccess;
++}
++
++void GHOST_WindowIOS::forgetCursor()
++{
++  cursor_known_ = false;
++}
++
++static double ios_drawable_coord(double point, double size, double pixels, double fallback_scale)
++{
++  return point * ((size > 0.0 && pixels > 0.0) ? pixels / size : fallback_scale);
++}
++
+ CGPoint GHOST_WindowIOS::scalePointToWindow(CGPoint &point)
+ {
+   CGPoint scaled_point;
+-  scaled_point.x = point.x * getWindowScaleFactor();
+-  scaled_point.y = point.y * getWindowScaleFactor();
++  const CGFloat scale = getWindowScaleFactor();
++  const CGSize bounds = metal_view_.bounds.size;
++  const CGSize pixels = metal_view_.drawableSize;
++  scaled_point.x = ios_drawable_coord(point.x, bounds.width, pixels.width, scale);
++  scaled_point.y = ios_drawable_coord(point.y, bounds.height, pixels.height, scale);
+   return scaled_point;
+ }
+diff --git a/release/ios/Blender.app/Settings.bundle/Root.plist b/release/ios/Blender.app/Settings.bundle/Root.plist
+new file mode 100644
+index 0000000..372d078
+--- /dev/null
++++ b/release/ios/Blender.app/Settings.bundle/Root.plist
+@@ -0,0 +1,39 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++	<key>StringsTable</key>
++	<string>Root</string>
++	<key>PreferenceSpecifiers</key>
++	<array>
++		<dict>
++			<key>Type</key>
++			<string>PSGroupSpecifier</string>
++			<key>Title</key>
++			<string>INPUT</string>
++			<key>FooterText</key>
++			<string>INPUT_HELP</string>
++		</dict>
++		<dict>
++			<key>Type</key>
++			<string>PSToggleSwitchSpecifier</string>
++			<key>Title</key>
++			<string>NO_PRESSURE</string>
++			<key>Key</key>
++			<string>M5PencilWithoutPressure</string>
++			<key>DefaultValue</key>
++			<false/>
++		</dict>
++		<dict>
++			<key>Type</key>
++			<string>PSToggleSwitchSpecifier</string>
++			<key>Title</key>
++			<string>NO_FINGER</string>
++			<key>Key</key>
++			<string>M5DisableFingerBrush</string>
++			<key>DefaultValue</key>
++			<false/>
++		</dict>
++	</array>
++</dict>
++</plist>
+diff --git a/release/ios/Blender.app/Settings.bundle/en.lproj/Root.strings b/release/ios/Blender.app/Settings.bundle/en.lproj/Root.strings
+new file mode 100644
+index 0000000..01ef79f
+--- /dev/null
++++ b/release/ios/Blender.app/Settings.bundle/en.lproj/Root.strings
+@@ -0,0 +1,4 @@
++"INPUT" = "Blender Input";
++"INPUT_HELP" = "For Apple Pencil (USB-C), enable no-pressure mode. Changes apply to the next stroke.";
++"NO_PRESSURE" = "Pencil without pressure sensor";
++"NO_FINGER" = "Disable finger painting";
+diff --git a/release/ios/Blender.app/Settings.bundle/ru.lproj/Root.strings b/release/ios/Blender.app/Settings.bundle/ru.lproj/Root.strings
+new file mode 100644
+index 0000000..164a8ef
+--- /dev/null
++++ b/release/ios/Blender.app/Settings.bundle/ru.lproj/Root.strings
+@@ -0,0 +1,4 @@
++"INPUT" = "Ввод Blender";
++"INPUT_HELP" = "Для Apple Pencil (USB-C) включи режим без нажима. Новые настройки действуют со следующего штриха.";
++"NO_PRESSURE" = "Перо без датчика нажима";
++"NO_FINGER" = "Отключить рисование пальцем";
+diff --git a/scripts/startup/bl_ui/space_topbar.py b/scripts/startup/bl_ui/space_topbar.py
+index 2b502a1..b30505c 100644
+--- a/scripts/startup/bl_ui/space_topbar.py
++++ b/scripts/startup/bl_ui/space_topbar.py
+@@ -600,12 +600,113 @@ class TOPBAR_MT_window(Menu):
+ 
+ 
++class WM_OT_m5_pencil_test(bpy.types.Operator):
++    """Measure Apple Pencil input locally without touching the scene"""
++
++    bl_idname = "wm.m5_pencil_test"
++    bl_label = "Apple Pencil"
++    bl_options = {'INTERNAL'}
++
++    def invoke(self, context, event):
++        import time
++        self._ru = bpy.app.translations.locale.startswith("ru")
++        self._labels = (("легко", "средне", "сильно") if self._ru else ("light", "medium", "firm"))
++        self._profiles = []
++        self._done = []
++        self._stroke = None
++        self._tilt = 0.0
++        self._count = 0
++        self._deadline = time.monotonic() + 60.0
++        self._timer = context.window_manager.event_timer_add(0.5, window=context.window)
++        context.window_manager.modal_handler_add(self)
++        self._prompt(context)
++        return {'RUNNING_MODAL'}
++
++    def _prompt(self, context):
++        label = self._labels[len(self._done)]
++        step = f"Apple Pencil   {len(self._done) + 1}/3"
++        msg = (f"{step}   Проведи линию — {label}.   Касание пальцем для выхода"
++               if self._ru else f"{step}   Draw a {label} stroke.   Tap with a finger to exit")
++        context.workspace.status_text_set(msg)
++
++    def cancel(self, context):
++        if self._timer is not None:
++            context.window_manager.event_timer_remove(self._timer)
++            self._timer = None
++        context.workspace.status_text_set(None)
++
++    def modal(self, context, event):
++        import time
++        if event.type in {'ESC', 'RIGHTMOUSE', 'WINDOW_DEACTIVATE'} or time.monotonic() >= self._deadline:
++            self.cancel(context)
++            return {'CANCELLED'}
++
++        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
++            if not event.is_tablet:
++                self.cancel(context)
++                return {'CANCELLED'}
++            if not event.has_tablet_pressure:
++                self.cancel(context)
++                msg = "Перо работает без физического нажима" if self._ru else "Pencil is in no-pressure mode"
++                self.report({'INFO'}, msg)
++                return {'CANCELLED'}
++            self._stroke = []
++
++        if self._stroke is None:
++            return {'RUNNING_MODAL'}
++
++        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
++            if self._stroke:
++                values = self._stroke
++                self._done.append(max(values))
++                # Average consecutive quarters. Short strokes display only measured samples.
++                groups = min(4, len(values))
++                profile = []
++                for i in range(groups):
++                    part = values[i * len(values) // groups:(i + 1) * len(values) // groups]
++                    profile.append(sum(part) / len(part))
++                self._profiles.append(" → ".join(f"{p:.3f}" for p in profile))
++            self._stroke = None
++            if len(self._done) < 3:
++                self._prompt(context)
++                return {'RUNNING_MODAL'}
++
++            self.cancel(context)
++            values = "  /  ".join(f"{p:.3f}" for p in self._done)
++            title = "Максимальное давление" if self._ru else "Peak pressure"
++            detail = "Наклон" if self._ru else "Tilt"
++            samples = "Замеров" if self._ru else "Samples"
++            extra = f"{detail}  {self._tilt:.3f}     {samples}  {self._count}"
++            self.report({'INFO'}, f"{title}  {values}    {extra}")
++
++            def draw_result(menu, _context):
++                menu.layout.label(text=values)
++                for label, profile in zip(self._labels, self._profiles):
++                    menu.layout.label(text=f"{label}   {profile}")
++                menu.layout.label(text=extra)
++
++            context.window_manager.popup_menu(draw_result, title=title)
++            return {'FINISHED'}
++
++        if event.is_tablet and event.type in {'LEFTMOUSE', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
++            self._stroke.append(event.pressure)
++            self._tilt = max(self._tilt, *map(abs, event.tilt))
++            self._count += 1
++        return {'RUNNING_MODAL'}
++
++
+ class TOPBAR_MT_help(Menu):
+     bl_label = "Help"
+ 
+     def draw(self, context):
++        from _bl_ui_utils.layout import operator_context
+         layout = self.layout
+ 
+         show_developer = context.preferences.view.show_developer_ui
+ 
++        label = "Проверка нажима Apple Pencil" if bpy.app.translations.locale.startswith("ru") else "Test Apple Pencil"
++        with operator_context(layout, 'INVOKE_DEFAULT'):
++            layout.operator("wm.m5_pencil_test", text=label)
++        layout.separator()
++
+         layout.operator("wm.url_open_preset", text="Manual", icon='URL').type = 'MANUAL'
+         layout.operator("wm.url_open", text="Support").url = "https://www.blender.org/support"
+@@ -885,4 +986,5 @@ classes = (
+     TOPBAR_MT_render,
+     TOPBAR_MT_window,
++    WM_OT_m5_pencil_test,
+     TOPBAR_MT_help,
+     TOPBAR_PT_tool_fallback,
+diff --git a/source/blender/editors/sculpt_paint/paint_utils.cc b/source/blender/editors/sculpt_paint/paint_utils.cc
+index 07b1c53..7443435 100644
+--- a/source/blender/editors/sculpt_paint/paint_utils.cc
++++ b/source/blender/editors/sculpt_paint/paint_utils.cc
+@@ -141,4 +141,5 @@ bool paint_get_tex_pixel(const MTex *mtex,
+ void paint_stroke_operator_properties(wmOperatorType *ot)
+ {
++  ot->uses_paint_stroke = true;
+   static const EnumPropertyItem stroke_mode_items[] = {
+       {int(BrushStrokeMode::Normal), "NORMAL", 0, "Regular", "Apply brush normally"},
+diff --git a/source/blender/makesrna/intern/rna_wm.cc b/source/blender/makesrna/intern/rna_wm.cc
+index c2744b3..919c339 100644
+--- a/source/blender/makesrna/intern/rna_wm.cc
++++ b/source/blender/makesrna/intern/rna_wm.cc
+@@ -824,4 +824,10 @@ static float rna_Event_pressure_get(PointerRNA *ptr)
+ }
+ 
++static bool rna_Event_has_tablet_pressure_get(PointerRNA *ptr)
++{
++  const wmEvent *event = static_cast<wmEvent *>(ptr->data);
++  return event->tablet.has_pressure;
++}
++
+ static bool rna_Event_is_tablet_get(PointerRNA *ptr)
+ {
+@@ -2600,4 +2606,9 @@ static void rna_def_event(BlenderRNA *brna)
+       prop, "Tablet Tilt", "The pressure of the tablet or zeroes if no tablet present");
+ 
++  prop = RNA_def_property(srna, "has_tablet_pressure", PROP_BOOLEAN, PROP_NONE);
++  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
++  RNA_def_property_boolean_funcs(prop, "rna_Event_has_tablet_pressure_get", nullptr);
++  RNA_def_property_ui_text(prop, "Has Tablet Pressure", "This tablet event supplies physical pressure");
++
+   prop = RNA_def_property(srna, "is_tablet", PROP_BOOLEAN, PROP_NONE);
+   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+diff --git a/source/blender/windowmanager/WM_types.hh b/source/blender/windowmanager/WM_types.hh
+index 8b11ada..3308bf4 100644
+--- a/source/blender/windowmanager/WM_types.hh
++++ b/source/blender/windowmanager/WM_types.hh
+@@ -743,4 +743,8 @@ struct wmTabletData {
+   /** Interpret mouse motion as absolute as typical for tablets. */
+   char is_motion_absolute;
++  /** Physical pressure is available for this event. */
++  bool has_pressure;
++  /** Direct touch used for controls when finger painting is disabled. */
++  bool suppress_finger_paint;
+ };
+ 
+@@ -1087,4 +1091,6 @@ struct wmOperatorType {
+   /** Identifier to group operators together. */
+   const char *undo_group = nullptr;
++  /** Set by paint_stroke_operator_properties for interactive brush operators. */
++  bool uses_paint_stroke = false;
+ 
+   /**
+diff --git a/source/blender/windowmanager/intern/wm_event_system.cc b/source/blender/windowmanager/intern/wm_event_system.cc
+index d05a4fa..36055ba 100644
+--- a/source/blender/windowmanager/intern/wm_event_system.cc
++++ b/source/blender/windowmanager/intern/wm_event_system.cc
+@@ -1644,4 +1644,9 @@ static wmOperatorStatus wm_operator_invoke(bContext *C,
+     return wmOperatorStatus(WM_operator_poll(C, ot));
+   }
++  if (event && event->type == LEFTMOUSE && event->tablet.suppress_finger_paint &&
++      ot->uses_paint_stroke)
++  {
++    return OPERATOR_PASS_THROUGH;
++  }
+ 
+   if (WM_operator_poll(C, ot)) {
+@@ -5680,16 +5685,19 @@ void WM_event_tablet_data_default_set(wmTabletData *tablet_data)
+ void wm_tablet_data_from_ghost(const GHOST_TabletData *tablet_data, wmTabletData *wmtab)
+ {
+-  if ((tablet_data != nullptr) && tablet_data->Active != GHOST_kTabletModeNone) {
+-    wmtab->active = int(tablet_data->Active);
+-    wmtab->pressure = wm_pressure_curve(tablet_data->Pressure);
+-    wmtab->tilt = float2(tablet_data->Xtilt, tablet_data->Ytilt);
+-    /* We could have a preference to support relative tablet motion (we can't detect that). */
+-    wmtab->is_motion_absolute = true;
+-    // printf("%s: using tablet %.5f\n", __func__, wmtab->pressure);
++  *wmtab = wm_event_tablet_data_default();
++  if (tablet_data == nullptr || tablet_data->Active == GHOST_kTabletModeNone) {
++    return;
+   }
+-  else {
+-    *wmtab = wm_event_tablet_data_default();
+-    // printf("%s: not using tablet\n", __func__);
++  if (tablet_data->Active == GHOST_kTabletModeFingerNavigation) {
++    wmtab->suppress_finger_paint = true;
++    return;
++  }
++  wmtab->has_pressure = tablet_data->Active != GHOST_kTabletModeStylusWithoutPressure;
++  wmtab->active = wmtab->has_pressure ? int(tablet_data->Active) : int(GHOST_kTabletModeStylus);
++  if (wmtab->has_pressure) {
++    wmtab->pressure = wm_pressure_curve(tablet_data->Pressure);
+   }
++  wmtab->tilt = float2(tablet_data->Xtilt, tablet_data->Ytilt);
++  wmtab->is_motion_absolute = true;
+ }
+ 
+diff --git a/source/creator/CMakeLists.txt b/source/creator/CMakeLists.txt
+index 7d104ae..bf2a05a 100644
+--- a/source/creator/CMakeLists.txt
++++ b/source/creator/CMakeLists.txt
+@@ -1794,4 +1794,5 @@ elseif(APPLE)
+ 
+   if(WITH_APPLE_CROSSPLATFORM)
++    install(DIRECTORY ${OSX_APP_SOURCEDIR}/Settings.bundle DESTINATION "./Blender.app/")
+     install(
+       FILES ${OSX_APP_SOURCEDIR}/PkgInfo

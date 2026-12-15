@@ -1,0 +1,3 @@
+# actionlint 1.7.9 predates GitHub's standard xcode-27 macOS ARM64 label.
+self-hosted-runner:
+  labels: [xcode-27]

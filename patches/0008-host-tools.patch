@@ -1,0 +1,28 @@
+--- a/build_files/cmake/platform/platform_apple.cmake
++++ b/build_files/cmake/platform/platform_apple.cmake
+@@ -89,9 +89,20 @@
+ 
+   get_filename_component(CMAKE_BIN_DIRECTORY "${CMAKE_COMMAND}" DIRECTORY)
+-  add_custom_target(blender_cross_tools_compile
+-    COMMENT "\n---------------------------\n Building Cross Compile Tools\n"
+-    COMMAND env -i PATH="${CMAKE_BIN_DIRECTORY}:$ENV{PATH}" BUILD_CMAKE_ARGS=${CMAKE_TOOLS_ARGS} BUILD_DIR=${CROSSCOMPILE_TOOLDIR} make tools
+-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+-  )
++  if(M5_VERIFIED_HOST_DIR)
++    # This directory contains just the five macOS generators and their build evidence.
++    # Fail on changes between configure and consumption by Xcode.
++    set(CROSSCOMPILE_TOOLDIR "${M5_VERIFIED_HOST_DIR}")
++    add_custom_target(blender_cross_tools_compile
++      COMMAND /usr/bin/shasum -a 256 -c SHA256SUMS
++      WORKING_DIRECTORY "${CROSSCOMPILE_TOOLDIR}"
++      VERBATIM
++    )
++  else()
++    add_custom_target(blender_cross_tools_compile
++      COMMENT "\n---------------------------\n Building Cross Compile Tools\n"
++      COMMAND env -i PATH="${CMAKE_BIN_DIRECTORY}:$ENV{PATH}" BUILD_CMAKE_ARGS=${CMAKE_TOOLS_ARGS} BUILD_DIR=${CROSSCOMPILE_TOOLDIR} make tools
++      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
++    )
++  endif()
+ 
+   # Configure executable dependencies and paths for cross-compiled tools.

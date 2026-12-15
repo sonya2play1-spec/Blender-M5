@@ -1,0 +1,545 @@
+diff --git a/build_files/cmake/platform/platform_apple.cmake b/build_files/cmake/platform/platform_apple.cmake
+index b73f00b..ad1c9b8 100644
+--- a/build_files/cmake/platform/platform_apple.cmake
++++ b/build_files/cmake/platform/platform_apple.cmake
+@@ -35,9 +35,6 @@ if(WITH_APPLE_CROSSPLATFORM)
+   set(WITH_PYTHON_MODULE OFF CACHE BOOL ${NO_PLATFORM_SUPPORT_MSG} FORCE)
+   # Disable these modules for now
+   set(WITH_PYTHON_INSTALL_ZSTANDARD OFF CACHE BOOL "Disable until iOS build supports SSL" FORCE)
+-  # Disable Audaspace as it had dependencies on CoreAudio components which do not exist on iOS
+-  # (like AudioToolbox/CoreAudioClock.h)
+-  set(WITH_AUDASPACE OFF CACHE BOOL "Auto disabled due to lack of specific CoreAudio support on iOS" FORCE)
+   # Temp: Disabled pending compilation of HgI/Hydra Storm for Metal on iOS.
+   #       (Set DPXR_ENABLE_METAL_SUPPORT=ON in usd.cmake for WITH_APPLE_CROSSPLATFORM platform)
+   set(WITH_HYDRA  OFF CACHE BOOL "Auto disabled due to lack of HgI/Hydra Storm for Metal on iOS" FORCE)
+@@ -401,7 +398,7 @@ string(APPEND PLATFORM_CFLAGS " -pipe -funsigned-char -fno-strict-aliasing -ffp-
+ if(WITH_APPLE_CROSSPLATFORM)
+   # Link different frameworks for iOS
+   set(PLATFORM_LINKFLAGS
+-    "-fexceptions -framework CoreServices -framework Foundation -framework IOKit -framework UIKit -framework AudioToolbox -framework CoreAudio -framework Metal -framework MetalKit -framework QuartzCore -framework ImageIO -framework GameController -framework CoreGraphics"
++    "-fexceptions -framework CoreServices -framework Foundation -framework IOKit -framework UIKit -framework AVFAudio -framework CoreMedia -framework AudioToolbox -framework CoreAudio -framework Metal -framework MetalKit -framework QuartzCore -framework ImageIO -framework GameController -framework CoreGraphics"
+   )
+ else()
+   set(PLATFORM_LINKFLAGS
+diff --git a/extern/audaspace/CMakeLists.txt b/extern/audaspace/CMakeLists.txt
+index 4bfa50f..bd0e529 100644
+--- a/extern/audaspace/CMakeLists.txt
++++ b/extern/audaspace/CMakeLists.txt
+@@ -425,16 +425,27 @@ endif()
+ 
+ # CoreAudio
+ if(WITH_COREAUDIO)
+-	find_library(COREAUDIO_LIBRARY CoreAudio)
+-	find_library(AUDIOUNIT_LIBRARY AudioUnit)
+-	find_library(AUDIOTOOLBOX_LIBRARY AudioToolbox)
+-	find_path(AUDIOUNIT_INCLUDE_DIR AudioUnit/AudioUnit.h)
+-	find_path(AUDIOTOOLBOX_INCLUDE_DIR AudioToolbox/CoreAudioClock.h)
+-
+-	if(COREAUDIO_LIBRARY AND AUDIOUNIT_LIBRARY AND AUDIOUNIT_INCLUDE_DIR)
+-		set(COREAUDIO_LIBRARIES ${COREAUDIO_LIBRARY} ${AUDIOUNIT_LIBRARY} ${AUDIOTOOLBOX_LIBRARY})
+-		set(COREAUDIO_INCLUDE_DIRS ${AUDIOUNIT_INCLUDE_DIR} ${AUDIOTOOLBOX_INCLUDE_DIR})
++	if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++		enable_language(OBJCXX)
++		set(CMAKE_OBJCXX_STANDARD 17)
++		set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
++		set(COREAUDIO_LIBRARIES "-framework AudioToolbox" "-framework CoreAudio"
++		    "-framework CoreMedia" "-framework AVFAudio")
++		set(COREAUDIO_INCLUDE_DIRS "")
++	else()
++		find_library(COREAUDIO_LIBRARY CoreAudio)
++		find_library(AUDIOUNIT_LIBRARY AudioUnit)
++		find_library(AUDIOTOOLBOX_LIBRARY AudioToolbox)
++		find_path(AUDIOUNIT_INCLUDE_DIR AudioUnit/AudioUnit.h)
++		find_path(AUDIOTOOLBOX_INCLUDE_DIR AudioToolbox/CoreAudioClock.h)
++
++		if(COREAUDIO_LIBRARY AND AUDIOUNIT_LIBRARY AND AUDIOUNIT_INCLUDE_DIR)
++			set(COREAUDIO_LIBRARIES ${COREAUDIO_LIBRARY} ${AUDIOUNIT_LIBRARY} ${AUDIOTOOLBOX_LIBRARY})
++			set(COREAUDIO_INCLUDE_DIRS ${AUDIOUNIT_INCLUDE_DIR} ${AUDIOTOOLBOX_INCLUDE_DIR})
++		endif()
++	endif()
+ 
++	if(COREAUDIO_LIBRARIES)
+ 		set(COREAUDIO_SRC
+ 			plugins/coreaudio/CoreAudioDevice.cpp
+ 		)
+@@ -442,6 +453,11 @@ if(WITH_COREAUDIO)
+ 			plugins/coreaudio/CoreAudioDevice.h
+ 		)
+ 
++		if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++			list(APPEND COREAUDIO_SRC plugins/coreaudio/CoreAudioIOS.mm)
++			list(APPEND COREAUDIO_HDR plugins/coreaudio/CoreAudioIOS.h)
++		endif()
++
+ 		if(NOT PLUGIN_COREAUDIO)
+ 			list(APPEND INCLUDE ${COREAUDIO_INCLUDE_DIRS})
+ 			list(APPEND LIBRARIES ${COREAUDIO_LIBRARIES})
+diff --git a/extern/audaspace/plugins/coreaudio/CoreAudioDevice.cpp b/extern/audaspace/plugins/coreaudio/CoreAudioDevice.cpp
+index 792806a..a3c1c08 100644
+--- a/extern/audaspace/plugins/coreaudio/CoreAudioDevice.cpp
++++ b/extern/audaspace/plugins/coreaudio/CoreAudioDevice.cpp
+@@ -15,6 +15,7 @@
+  ******************************************************************************/
+ 
+ #include "CoreAudioDevice.h"
++#include <cstdio>
+ #include "devices/DeviceManager.h"
+ #include "devices/IDeviceFactory.h"
+ #include "Exception.h"
+@@ -46,6 +47,7 @@ OSStatus CoreAudioDevice::CoreAudio_mix(void* data, AudioUnitRenderActionFlags*
+ 		device->notifyMixingThread();
+ 	}
+ 
++#if !TARGET_OS_IOS
+ 	if (!device->m_audio_clock_ready) {
+ 		// Workaround CoreAudio quirk that corrupts the clock time data when the first mix callback occurs.
+ 		// Both the start time and current time will be invalid. We need to reset them.
+@@ -61,6 +63,7 @@ OSStatus CoreAudioDevice::CoreAudio_mix(void* data, AudioUnitRenderActionFlags*
+ 			CAClockStart(device->m_clock_ref);
+ 		device->m_audio_clock_ready = true;
+ 	}
++#endif
+ 
+ 	return noErr;
+ }
+@@ -85,8 +88,10 @@ void CoreAudioDevice::playing(bool playing)
+ 	{
+ 		if(playing)
+ 		{
+-			AudioOutputUnitStart(m_audio_unit);
+-			m_active = true;
++			const OSStatus status = AudioOutputUnitStart(m_audio_unit);
++			m_active = (status == noErr);
++			if(!m_active)
++				std::fprintf(stderr, "CoreAudio output start failed (%d)\n", int(status));
+ 		}
+ 	}
+ 
+@@ -107,7 +112,12 @@ CoreAudioDevice::CoreAudioDevice(DeviceSpecs specs, int buffersize) : m_buffersi
+ 	AudioComponentDescription component_description = {};
+ 
+ 	component_description.componentType = kAudioUnitType_Output;
++#if TARGET_OS_IOS
++	m_session.open(specs.rate, m_buffersize);
++	component_description.componentSubType = kAudioUnitSubType_RemoteIO;
++#else
+ 	component_description.componentSubType = kAudioUnitSubType_DefaultOutput;
++#endif
+ 	component_description.componentManufacturer = kAudioUnitManufacturer_Apple;
+ 
+ 	AudioComponent component = AudioComponentFindNext(nullptr, &component_description);
+@@ -182,6 +192,7 @@ CoreAudioDevice::CoreAudioDevice(DeviceSpecs specs, int buffersize) : m_buffersi
+ 		AUD_THROW(DeviceException, "The audio device couldn't be opened with CoreAudio.");
+ 	}
+ 
++#if !TARGET_OS_IOS
+ 	status = AudioUnitSetProperty(m_audio_unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Input, 0, &m_buffersize, sizeof(m_buffersize));
+ 
+ 	if(status != noErr)
+@@ -190,6 +201,7 @@ CoreAudioDevice::CoreAudioDevice(DeviceSpecs specs, int buffersize) : m_buffersi
+ 		AUD_THROW(DeviceException, "Could not set the buffer size for the audio device.");
+ 	}
+ 
++#endif
+ 	status = AudioUnitInitialize(m_audio_unit);
+ 
+ 	if(status != noErr)
+@@ -198,6 +210,7 @@ CoreAudioDevice::CoreAudioDevice(DeviceSpecs specs, int buffersize) : m_buffersi
+ 		AUD_THROW(DeviceException, "The audio device couldn't be opened with CoreAudio.");
+ 	}
+ 
++#if !TARGET_OS_IOS
+ 	try
+ 	{
+ 		OSStatus status = CAClockNew(0, &m_clock_ref);
+@@ -239,6 +252,7 @@ CoreAudioDevice::CoreAudioDevice(DeviceSpecs specs, int buffersize) : m_buffersi
+ 		throw;
+ 	}
+ 
++#endif
+ 	create();
+ 
+ 	startMixingThread(buffersize * 2 * AUD_DEVICE_SAMPLE_SIZE(specs));
+@@ -250,7 +264,9 @@ CoreAudioDevice::~CoreAudioDevice()
+ 
+ 	destroy();
+ 
++#if !TARGET_OS_IOS
+ 	CAClockDispose(m_clock_ref);
++#endif
+ 	AudioOutputUnitStop(m_audio_unit);
+ 	AudioUnitUninitialize(m_audio_unit);
+ 	AudioComponentInstanceDispose(m_audio_unit);
+@@ -258,6 +274,11 @@ CoreAudioDevice::~CoreAudioDevice()
+ 
+ void CoreAudioDevice::seekSynchronizer(double time)
+ {
++#if TARGET_OS_IOS
++	m_session.seek(time);
++	// The fallback mixer clock counts unsigned samples; the CoreMedia clock supports preroll.
++	SoftwareDevice::seekSynchronizer(std::max(0.0, time));
++#else
+ 	if(isSynchronizerPlaying())
+ 		CAClockStop(m_clock_ref);
+ 
+@@ -271,10 +292,18 @@ void CoreAudioDevice::seekSynchronizer(double time)
+ 		CAClockStart(m_clock_ref);
+ 
+ 	SoftwareDevice::seekSynchronizer(time);
++#endif
+ }
+ 
+ double CoreAudioDevice::getSynchronizerPosition()
+ {
++#if TARGET_OS_IOS
++	double seconds;
++	if(m_session.position(seconds))
++		return seconds;
++	std::lock_guard<ILockable> guard(*this);
++	return SoftwareDevice::getSynchronizerPosition();
++#else
+ 	CAClockTime clock_time;
+ 
+ 	OSStatus status;
+@@ -288,6 +317,7 @@ double CoreAudioDevice::getSynchronizerPosition()
+ 		return 0;
+ 
+ 	return clock_time.time.seconds;
++#endif
+ }
+ 
+ void CoreAudioDevice::playSynchronizer()
+@@ -295,8 +325,11 @@ void CoreAudioDevice::playSynchronizer()
+ 	if(isSynchronizerPlaying())
+ 		return;
+ 
++#if TARGET_OS_IOS
++	m_session.setRunning(true);
++#else
+ 	CAClockStart(m_clock_ref);
+-
++#endif
+ 	SoftwareDevice::playSynchronizer();
+ }
+ 
+@@ -305,8 +338,11 @@ void CoreAudioDevice::stopSynchronizer()
+ 	if(!isSynchronizerPlaying())
+ 		return;
+ 
++#if TARGET_OS_IOS
++	m_session.setRunning(false);
++#else
+ 	CAClockStop(m_clock_ref);
+-
++#endif
+ 	SoftwareDevice::stopSynchronizer();
+ }
+ 
+diff --git a/extern/audaspace/plugins/coreaudio/CoreAudioDevice.h b/extern/audaspace/plugins/coreaudio/CoreAudioDevice.h
+index 91ebd03..5e40fda 100644
+--- a/extern/audaspace/plugins/coreaudio/CoreAudioDevice.h
++++ b/extern/audaspace/plugins/coreaudio/CoreAudioDevice.h
+@@ -29,8 +29,13 @@
+ #include <memory>
+ 
+ #include <AudioToolbox/AudioToolbox.h>
++#include <TargetConditionals.h>
++#if TARGET_OS_IOS
++#include "CoreAudioIOS.h"
++#else
+ #include <AudioToolbox/CoreAudioClock.h>
+ #include <AudioUnit/AudioUnit.h>
++#endif
+ 
+ #include "devices/MixingThreadDevice.h"
+ 
+@@ -55,10 +60,14 @@ private:
+ 	AudioUnit m_audio_unit;
+ 	bool m_active{false};
+ 
+-	/// The CoreAudio clock referene.
++#if TARGET_OS_IOS
++	CoreAudioIOS m_session;
++#else
++	/// The CoreAudio clock reference.
+ 	CAClockRef m_clock_ref;
+ 	bool m_audio_clock_ready{false};
+ 	double m_synchronizerStartTime{0};
++#endif
+ 
+ 	/**
+ 	 * Mixes the next bytes into the buffer.
+diff --git a/extern/audaspace/plugins/coreaudio/CoreAudioIOS.h b/extern/audaspace/plugins/coreaudio/CoreAudioIOS.h
+new file mode 100644
+index 0000000..b180282
+--- /dev/null
++++ b/extern/audaspace/plugins/coreaudio/CoreAudioIOS.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#pragma once
++
++#include <CoreMedia/CoreMedia.h>
++#include <atomic>
++#include "Audaspace.h"
++
++AUD_NAMESPACE_BEGIN
++
++/** The session is shared by the process. Each output has its own audio-clock timebase. */
++class CoreAudioIOS {
++public:
++	CoreAudioIOS() = default;
++	CoreAudioIOS(const CoreAudioIOS&) = delete;
++	CoreAudioIOS& operator=(const CoreAudioIOS&) = delete;
++	~CoreAudioIOS();
++
++	void open(double rate, unsigned frames);
++	void seek(double seconds);
++	void setRunning(bool running);
++	bool position(double& seconds) const;
++
++private:
++	CMTimebaseRef m_timebase = nullptr;
++	bool m_acquired = false;
++	std::atomic_bool m_seek_ok{true}, m_rate_ok{true};
++};
++
++AUD_NAMESPACE_END
+diff --git a/extern/audaspace/plugins/coreaudio/CoreAudioIOS.mm b/extern/audaspace/plugins/coreaudio/CoreAudioIOS.mm
+new file mode 100644
+index 0000000..bf28a85
+--- /dev/null
++++ b/extern/audaspace/plugins/coreaudio/CoreAudioIOS.mm
+@@ -0,0 +1,105 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#include "CoreAudioIOS.h"
++#include "Exception.h"
++
++#import <AVFAudio/AVAudioSession.h>
++#include <cmath>
++#include <mutex>
++
++AUD_NAMESPACE_BEGIN
++
++namespace {
++std::mutex session_mutex;
++unsigned session_clients = 0;
++}
++
++void CoreAudioIOS::open(double rate, unsigned frames)
++{
++	@autoreleasepool {
++		std::lock_guard<std::mutex> guard(session_mutex);
++		if(session_clients == 0) {
++			AVAudioSession* session = AVAudioSession.sharedInstance;
++			NSError* error = nil;
++			if(![session setCategory:AVAudioSessionCategoryPlayback
++			                    mode:AVAudioSessionModeDefault
++			                 options:AVAudioSessionCategoryOptionMixWithOthers error:&error]) {
++				AUD_THROW(DeviceException, std::string("Audio session category: ") +
++				          (error.localizedDescription.UTF8String ?: "unknown AVAudioSession error"));
++			}
++			// A route can choose a different hardware buffer. The render callback accepts
++			// the actual number of frames independently of this latency preference.
++			if(![session setPreferredIOBufferDuration:double(frames) / rate error:&error]) {
++				NSLog(@"Blender audio buffer preference: %@", error);
++			}
++			if(![session setActive:YES error:&error]) {
++				AUD_THROW(DeviceException, std::string("Audio session activation: ") +
++				          (error.localizedDescription.UTF8String ?: "unknown AVAudioSession error"));
++			}
++		}
++		++session_clients;
++		m_acquired = true;
++	}
++
++	CMClockRef audio_clock = nullptr;
++	if(CMAudioClockCreate(kCFAllocatorDefault, &audio_clock) != noErr) {
++		AUD_THROW(DeviceException, "Could not open the iOS audio output clock.");
++	}
++	const OSStatus status = CMTimebaseCreateWithSourceClock(kCFAllocatorDefault, audio_clock, &m_timebase);
++	CFRelease(audio_clock);
++	if(status != noErr || CMTimebaseSetRate(m_timebase, 0) != noErr ||
++	   CMTimebaseSetTime(m_timebase, kCMTimeZero) != noErr) {
++		AUD_THROW(DeviceException, "Could not initialize the iOS audio timebase.");
++	}
++}
++
++CoreAudioIOS::~CoreAudioIOS()
++{
++	if(m_timebase) {
++		CFRelease(m_timebase);
++	}
++	if(m_acquired) {
++		@autoreleasepool {
++			std::lock_guard<std::mutex> guard(session_mutex);
++			if(--session_clients == 0) {
++				NSError* error = nil;
++				if(![AVAudioSession.sharedInstance setActive:NO
++					withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&error]) {
++					NSLog(@"Blender audio deactivation: %@", error);
++				}
++			}
++		}
++	}
++}
++
++void CoreAudioIOS::seek(double seconds)
++{
++	const OSStatus status = CMTimebaseSetTime(m_timebase, CMTimeMakeWithSeconds(seconds, 1000000000));
++	m_seek_ok.store(status == noErr);
++	if(status != noErr) {
++		NSLog(@"Blender audio seek failed (%d)", int(status));
++	}
++}
++
++void CoreAudioIOS::setRunning(bool running)
++{
++	const OSStatus status = CMTimebaseSetRate(m_timebase, running ? 1.0 : 0.0);
++	m_rate_ok.store(status == noErr);
++	if(status != noErr) {
++		NSLog(@"Blender audio clock rate failed (%d)", int(status));
++	}
++}
++
++bool CoreAudioIOS::position(double& seconds) const
++{
++	if(!m_seek_ok.load() || !m_rate_ok.load()) {
++		return false;
++	}
++	const CMTime t = CMTimebaseGetTime(m_timebase);
++	if(!CMTIME_IS_NUMERIC(t)) {
++		return false;
++	}
++	seconds = CMTimeGetSeconds(t);
++	return std::isfinite(seconds);
++}
++
++AUD_NAMESPACE_END
+diff --git a/intern/ghost/GHOST_Types.hh b/intern/ghost/GHOST_Types.hh
+index 7cd8dbd..92b8450 100644
+--- a/intern/ghost/GHOST_Types.hh
++++ b/intern/ghost/GHOST_Types.hh
+@@ -368,7 +368,9 @@ enum GHOST_TEventType {
+   GHOST_kEventImeComposition,
+   GHOST_kEventImeCompositionEnd,
+ 
+-#define GHOST_kNumEventTypes (GHOST_kEventImeCompositionEnd + 1)
++  GHOST_kEventAudioPause,
++  GHOST_kEventAudioReset,
++#define GHOST_kNumEventTypes (GHOST_kEventAudioReset + 1)
+ };
+ 
+ enum GHOST_TStandardCursor {
+diff --git a/intern/ghost/intern/GHOST_WindowIOS.mm b/intern/ghost/intern/GHOST_WindowIOS.mm
+index c5f4950..d5fc1d4 100644
+--- a/intern/ghost/intern/GHOST_WindowIOS.mm
++++ b/intern/ghost/intern/GHOST_WindowIOS.mm
+@@ -15,6 +15,7 @@
+ #include "GHOST_EventTouch.hh"
+ #include "GHOST_EventTrackpad.hh"
+ 
++#import <AVFAudio/AVAudioSession.h>
+ #import <GameController/GameController.h>
+ #import <Metal/Metal.h>
+ #import <QuartzCore/QuartzCore.h>
+@@ -253,6 +254,7 @@ typedef struct UserInputEvent {
+   uint64_t last_pencil_msec;
+   bool finger_drag_active;
+   bool pencil_without_pressure;
++  bool pending_audio_reset;
+   UILongPressGestureRecognizer *context_press;
+   GHOST_TabletData tablet_data;
+   bool last_tap_with_pencil;
+@@ -315,6 +317,14 @@ typedef struct UserInputEvent {
+   toolbar = nil;
+   last_tap_with_pencil = false;
+   last_pencil_msec = 0;
++  pending_audio_reset = false;
++  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
++  for (NSNotificationName name in @[ AVAudioSessionInterruptionNotification,
++                                    AVAudioSessionRouteChangeNotification,
++                                    AVAudioSessionMediaServicesWereResetNotification,
++                                    UIApplicationDidBecomeActiveNotification ]) {
++    [center addObserver:self selector:@selector(queueAudioNotification:) name:name object:nil];
++  }
+   finger_drag_active = false;
+   [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(onInputInterruption:)
+@@ -723,6 +733,50 @@ static float ios_normalized_pressure(double force, double maximum)
+   }
+ }
+ 
++- (void)queueAudioNotification:(NSNotification *)notification
++{
++  [self performSelectorOnMainThread:@selector(handleAudioNotification:)
++                         withObject:notification
++                      waitUntilDone:NO];
++}
++
++- (void)handleAudioNotification:(NSNotification *)notification
++{
++  if (!system || !window) {
++    return;
++  }
++  bool pause = false;
++  if ([notification.name isEqual:AVAudioSessionInterruptionNotification]) {
++    const auto kind = [notification.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
++    pause = (kind == AVAudioSessionInterruptionTypeBegan);
++    pending_audio_reset = !pause;
++  }
++  else if ([notification.name isEqual:AVAudioSessionRouteChangeNotification]) {
++    const auto reason = [notification.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
++    if (reason != AVAudioSessionRouteChangeReasonOldDeviceUnavailable &&
++        reason != AVAudioSessionRouteChangeReasonNewDeviceAvailable &&
++        reason != AVAudioSessionRouteChangeReasonRouteConfigurationChange) {
++      return;
++    }
++    pause = (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable);
++    pending_audio_reset = true;
++  }
++  else if ([notification.name isEqual:AVAudioSessionMediaServicesWereResetNotification]) {
++    pause = true;
++    pending_audio_reset = true;
++  }
++  if (![self isKeyWindow]) {
++    return;
++  }
++  if (pause) {
++    system->pushEvent(std::make_unique<GHOST_Event>(system->getMilliSeconds(), GHOST_kEventAudioPause, window));
++  }
++  if (pending_audio_reset && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
++    pending_audio_reset = false;
++    system->pushEvent(std::make_unique<GHOST_Event>(system->getMilliSeconds(), GHOST_kEventAudioReset, window));
++  }
++}
++
+ - (void)onInputInterruption:(NSNotification *)notification
+ {
+   (void)notification;
+diff --git a/source/blender/windowmanager/intern/wm_window.cc b/source/blender/windowmanager/intern/wm_window.cc
+index e88f028..8c2fa2a 100644
+--- a/source/blender/windowmanager/intern/wm_window.cc
++++ b/source/blender/windowmanager/intern/wm_window.cc
+@@ -1818,6 +1818,22 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
+       wm_window_csd_title_redraw_tag(wm, win);
+       break;
+     }
++    case GHOST_kEventAudioPause:
++    case GHOST_kEventAudioReset: {
++      if (!win) {
++        break;
++      }
++      wmWindow *previous = CTX_wm_window(C);
++      CTX_wm_window_set(C, win);
++      if (type == GHOST_kEventAudioReset) {
++        ED_reset_audio_device(C);
++      }
++      else if (ED_screen_animation_playing(wm)) {
++        ED_screen_animation_play(C, 0, 0);
++      }
++      CTX_wm_window_set(C, previous);
++      break;
++    }
+     case GHOST_kEventWindowActivate: {
+       /* Ensure the event state matches modifiers (window was inactive). */
+       wm_window_update_eventstate_modifiers(wm, win, event_time_ms);

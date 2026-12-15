@@ -1,0 +1,111 @@
+/* Test fixtures for a planar view, linear brush mapping, and synthetic UIKit contacts.
+ * Production function bodies are inserted from the patched Blender source by check_brush.py. */
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+
+enum UITouchPhase { UITouchPhaseBegan, UITouchPhaseMoved, UITouchPhaseStationary,
+                    UITouchPhaseEnded, UITouchPhaseCancelled };
+struct float2 {
+  float v[2]{};
+  constexpr float2(float x = 0, float y = 0) : v{x,y} {}
+  float &operator[](int i) { return v[i]; }
+  float2 &operator+=(float2 b) { v[0] += b.v[0]; v[1] += b.v[1]; return *this; }
+  float2 &operator/=(int n) { v[0] /= n; v[1] /= n; return *this; }
+};
+struct float3 { float x{}, y{}, z{}; };
+struct float4x4 {};
+struct RegionView3D {};
+struct ARegion {};
+struct { float pressure_threshold_max{}, pressure_softness{}; } U;
+#define CLAMP(v, low, high) ((v) = std::clamp((v), (low), (high)))
+#define BLI_assert assert
+enum { EVT_TABLET_NONE, EVT_TABLET_STYLUS, EVT_TABLET_ERASER };
+struct wmEvent { wmTabletData tablet; };
+void copy_v2_v2(float dst[2], float2 src) { dst[0]=src[0]; dst[1]=src[1]; }
+enum { BRUSH_SIZE_PRESSURE = 1, BRUSH_ALPHA_PRESSURE = 2 };
+struct Brush { int flag; float alpha; };
+struct BrushGpencilSettings { int curve_sensitivity, curve_strength; };
+float brush_radius_at_location(const RegionView3D *, const ARegion *, const Brush *,
+                               const float3 &, const float4x4 &) { return 20.0f; }
+float BKE_curvemapping_evaluateF(int curve, int channel, float x)
+{ assert(curve == 1 && channel == 0); return x; }
+constexpr int PAINT_MAX_INPUT_SAMPLES = 16;
+struct PaintSample { float2 mouse{}; float pressure{}; };
+struct PaintStroke {
+  PaintSample samples_[PAINT_MAX_INPUT_SAMPLES]{};
+  int cur_sample_ = 0, num_samples_ = 0;
+  void add_sample(int, float, float, float);
+  void calc_average_sample(PaintSample *);
+};
+/* PRODUCTION_FUNCTIONS */
+int main()
+{
+  using A = IOSPencilAction;
+  assert(ios_pencil_action(true,true,false,false,UITouchPhaseBegan)==A::Begin);
+  for (auto phase : {UITouchPhaseBegan,UITouchPhaseMoved,UITouchPhaseEnded,UITouchPhaseCancelled}) {
+    assert(ios_pencil_action(false,true,true,false,phase)==A::Ignore);
+    assert(ios_pencil_action(true,true,true,false,phase)==A::Ignore);
+  }
+  assert(ios_pencil_action(true,false,true,true,UITouchPhaseMoved)==A::Move);
+  assert(ios_pencil_action(true,false,true,true,UITouchPhaseEnded)==A::End);
+  assert(ios_pencil_action(true,true,true,true,UITouchPhaseCancelled)==A::Cancel);
+  assert(ios_pencil_action(true,true,false,false,UITouchPhaseEnded)==A::Ignore);
+  assert(ios_pencil_action(true,false,false,false,UITouchPhaseBegan)==A::Ignore);
+  assert(ios_pencil_action(true,true,false,false,UITouchPhaseBegan)==A::Begin);
+  assert(ios_drawable_coord(37,100,250,2)==92.5);
+  assert(ios_drawable_coord(37,0,0,2)==74);
+  assert(ios_tilt_component(1,0)==1 && ios_tilt_component(-1,0)==-1);
+  assert(std::abs(ios_tilt_component(0.5,M_PI_2))<1e-6);
+  assert(ios_tilt_component(NAN,0)==0 && ios_tilt_component(1,INFINITY)==0);
+  assert(ios_sample_time(100,50,5,4)==50 && ios_sample_time(100,50,5,6)==100);
+  assert(ios_sample_time(100,50,5,NAN)==100 && ios_sample_time(1000,0,5,4.5)==500);
+
+  const BrushGpencilSettings linear{1,1};
+  const float ramp[] = {0.1f,0.4f,0.9f,0.2f};
+  wmEvent event{};
+  for (int pass=0; pass<2; ++pass) {
+    Brush brush{BRUSH_SIZE_PRESSURE|BRUSH_ALPHA_PRESSURE,0.8f};
+    PaintStroke stroke;
+    for (int i=0; i<4; ++i) {
+      const float p = ramp[i] / (pass+1);
+      GHOST_TabletData ghost{GHOST_kTabletModeStylus,ios_normalized_pressure(10.0*p,10),0.25f,-0.5f};
+      wm_tablet_data_from_ghost(&ghost,&event.tablet);
+      assert(event.tablet.has_pressure && !event.tablet.suppress_finger_paint);
+      float tilt[2];
+      bool flip = true;
+      const float measured = WM_event_tablet_data(&event,&flip,tilt);
+      assert(!flip && tilt[0]==0.25f && tilt[1]==-0.5f);
+      stroke.add_sample(1,10.0f*i,12.0f,measured);
+      PaintSample avg;
+      stroke.calc_average_sample(&avg);
+      const float radius=radius_from_input_sample(nullptr,nullptr,&brush,avg.pressure,
+                                                   {avg.mouse[0],avg.mouse[1],0},{},&linear);
+      const float opacity=opacity_from_input_sample(avg.pressure,&brush,&linear);
+      assert(std::abs(radius-20*p)<1e-5f && std::abs(opacity-0.8f*p)<1e-6f);
+      std::printf("stroke %d point %d pressure %.2f radius %.2f opacity %.2f\n",pass+1,i+1,p,radius,opacity);
+    }
+    brush.flag=0;
+    assert(opacity_from_input_sample(0.1f,&brush,&linear)==brush.alpha);
+    assert(radius_from_input_sample(nullptr,nullptr,&brush,0.1f,{},{},&linear)==20.0f);
+  }
+  PaintStroke smoothed;
+  smoothed.add_sample(2,10,20,0.1f);
+  smoothed.add_sample(2,20,40,0.9f);
+  PaintSample avg;
+  smoothed.calc_average_sample(&avg);
+  assert(avg.mouse[0]==15 && avg.mouse[1]==30 && std::abs(avg.pressure-0.5f)<1e-6f);
+  U.pressure_softness=0.5f;
+  assert(std::abs(wm_pressure_curve(0.25f)-0.5f)<1e-6f);
+  GHOST_TabletData pen{GHOST_kTabletModeStylusWithoutPressure,0,-0.75f,0.5f};
+  wm_tablet_data_from_ghost(&pen,&event.tablet);
+  assert(event.tablet.active==EVT_TABLET_STYLUS && !event.tablet.has_pressure);
+  assert(event.tablet.pressure==1 && event.tablet.tilt[0]==-0.75f);
+  pen.Active=GHOST_kTabletModeFingerNavigation;
+  wm_tablet_data_from_ghost(&pen,&event.tablet);
+  assert(event.tablet.active==EVT_TABLET_NONE && event.tablet.suppress_finger_paint);
+  wm_tablet_data_from_ghost(nullptr,&event.tablet);
+  assert(event.tablet.active==EVT_TABLET_NONE && !event.tablet.suppress_finger_paint);
+}

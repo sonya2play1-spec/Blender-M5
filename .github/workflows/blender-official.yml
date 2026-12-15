@@ -1,177 +1,193 @@
-name: Blender M5 - Official iPad build
+name: Blender M5 - iPadOS device
 on:
   workflow_dispatch:
   push:
     paths:
       - '.github/workflows/blender-official.yml'
+      - 'ci/**'
+      - 'patches/**'
+      - 'tests/**'
 permissions:
   contents: read
 concurrency:
   group: official-blender-m5
   cancel-in-progress: false
+
 jobs:
   ios:
+    if: github.event.repository.private == false
     runs-on: xcode-27
     timeout-minutes: 345
     defaults:
       run:
         shell: bash
+    env:
+      IOS_MIN: '27.0'
+      SOURCE_SHA: a1de44dd54af75a4c8c4a29a5fed2a1334a87446
+      MAC_SHA: a241b115326cded61d5b8507d0597d83b9b8b4ec
+      IOS_SHA: 8013132e507b654b050f7f66c9e82c5eb11994dd
     steps:
-      - name: Reclaim safe runner disk space
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify build scripts and set isolated paths
         run: |
           set -euo pipefail
-          df -h .
-          for p in "$HOME/Library/Android/sdk" "$HOME/.android/avd" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Developer/Xcode/DerivedData"; do
-            if [ -d "$p" ]; then
-              du -sh "$p" || true
-              rm -rf "$p" || true
-            fi
-          done
-          df -h .
-      - name: Fetch official Blender source
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          cmake --version
-          git lfs version
-          df -h .
-          GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --single-branch --branch ios https://projects.blender.org/blender/blender.git "$RUNNER_TEMP/blender"
-          cd "$RUNNER_TEMP/blender"
-          test "$(git rev-parse HEAD)" = a1de44dd54af75a4c8c4a29a5fed2a1334a87446 || { git fetch --depth 1 origin a1de44dd54af75a4c8c4a29a5fed2a1334a87446; git checkout --detach FETCH_HEAD; }
-          git rev-parse HEAD | tee "$RUNNER_TEMP/source-commit.txt"
-          git remote -v
-          git lfs install --local
-          git lfs pull
-          git lfs ls-files | awk '$2 == "-" {print; bad=1} END {exit bad}'
-          cat .gitmodules
-          grep -E '^#define BLENDER_VERSION' source/blender/blenkernel/BKE_blender_version.h || true
-      - name: Fetch host libraries and iOS Python 3.13 dependencies
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/blender"
-          GIT_LFS_SKIP_SMUDGE=1 git submodule update --init --depth 1 --checkout lib/macos_arm64
-          git -C lib/macos_arm64 lfs pull
-          git -C lib/macos_arm64 lfs ls-files | awk '$2 == "-" {print; bad=1} END {exit bad}'
-          # Dependency-only update from Blender review 164771; keep official ios source unchanged.
-          # 8013132e50 is the relocatable library revision documented by commit a725bdcef1.
-          GIT_LFS_SKIP_SMUDGE=1 git clone --no-checkout --single-branch --branch python-3.13 https://projects.blender.org/WilliamReynish/lib-ios_arm64.git lib/ios_arm64
-          git -C lib/ios_arm64 rev-parse --verify '8013132e50^{commit}'
-          GIT_LFS_SKIP_SMUDGE=1 git -C lib/ios_arm64 checkout --detach 8013132e50
-          git -C lib/ios_arm64 lfs pull
-          git -C lib/ios_arm64 lfs ls-files | awk '$2 == "-" {print; bad=1} END {exit bad}'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           {
-            echo "Official Blender source: $(git rev-parse HEAD)"
-            echo "macOS dependencies: $(git -C lib/macos_arm64 rev-parse HEAD)"
-            echo "iOS dependencies (Blender PR 164771): $(git -C lib/ios_arm64 rev-parse HEAD)"
-            git -C lib/ios_arm64 remote -v
-          } | tee "$RUNNER_TEMP/dependencies.txt"
-          ls -la lib/ios_arm64
-          find lib/ios_arm64/python -name Python.h -o -name pyconfig.h -o -name 'libpython3.13*' -o -name Python
-          test -n "$(find lib/ios_arm64/python -name Python.h -print -quit)"
-          test -n "$(find lib/ios_arm64/python -name 'libpython3.13*' -o -name Python | head -n 1)"
-          df -h .
-      - name: Resolve OpenAL for iPadOS without disabling sound
+            echo "BL=$RUNNER_TEMP/blender"
+            echo "LIB=$RUNNER_TEMP/blender/lib/ios_arm64"
+            echo "BUILD=$RUNNER_TEMP/build_ios"
+            echo "LOG=$RUNNER_TEMP/diagnostics"
+          } >> "$GITHUB_ENV"
+          for file in ci/*.sh; do bash -n "$file"; done
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s experimental -v
+      - name: Identify Xcode, SDKs and pinned inputs
+        id: versions
+        run: bash ci/log.sh toolchain bash ci/inputs.sh
+      - name: Restore pinned LFS objects
+        id: lfs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/lfs
+          key: lfs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_SHA }}-${{ env.MAC_SHA }}-${{ env.IOS_SHA }}
+      - name: Verify source and libraries, apply patches
+        run: bash ci/log.sh checkout bash ci/fetch.sh
+      - name: Verify the integrated Pencil path through Grease Pencil brush evaluation
+        run: bash ci/log.sh pencil python3 experimental/check_brush.py "$BL"
+      - name: Cache verified objects before compilation
+        if: steps.lfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/lfs
+          key: ${{ steps.lfs.outputs.cache-primary-key }}
+      - name: Archive members, symbols and iPhoneOS codec link
+        run: bash ci/log.sh codec bash -x ci/preflight.sh archives
+      - name: Resolve OpenAL on the device SDK
+        run: bash ci/log.sh openal bash ci/openal.sh
+      - name: Stage CA roots and link device CPython
+        run: bash ci/log.sh interpreter bash ci/interpreter.sh
+      - name: Restore macOS generators with matching build inputs
+        id: hosttools
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/host-tools
+          key: generators-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.versions.outputs.key }}
+      - name: Verify recovered macOS tools before configuring Xcode
+        if: steps.hosttools.outputs.cache-hit == 'true'
+        env:
+          INPUT_DIGEST: ${{ steps.versions.outputs.key }}
+        run: bash ci/log.sh host-recovery bash ci/host.sh restore
+      - name: Check packaging inputs before compiling
+        run: bash ci/log.sh resources python3 ci/package.py preflight
+      - name: Configure Blender for the device
+        env:
+          HOST_HIT: ${{ steps.hosttools.outputs.cache-hit }}
+        run: bash ci/log.sh configure bash ci/build.sh configure
+      - name: Check Xcode flags and link FFmpeg with the CMake list
+        run: bash ci/log.sh ffmpeg bash -x ci/preflight.sh ffmpeg
+      - name: Build and link the actual iPad audio backend and codecs
+        run: bash ci/log.sh audio bash ci/audio.sh
+      - name: Identify the inputs specific to NumPy and OIDN
+        id: modulekey
+        run: |
+          python3 ci/module_key.py "$LOG/environment.txt" "$BL/build_files/build_environment/patches/oidn.diff" >> "$GITHUB_OUTPUT"
+      - name: Restore verified native modules
+        id: runtime
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/runtime
+          key: modules-v2-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.modulekey.outputs.key }}
+          restore-keys: ${{ steps.modulekey.outputs.legacy }}
+      - name: Build NumPy and the OpenImageDenoise framework loader
+        if: steps.runtime.outputs.cache-matched-key == ''
+        run: bash ci/log.sh runtime bash ci/runtime.sh
+      - name: Authenticate native modules restored from build 7
+        if: steps.modulekey.outputs.legacy != '' && steps.runtime.outputs.cache-matched-key == steps.modulekey.outputs.legacy
+        run: |
+          cmp "$GITHUB_WORKSPACE/ci/runtime-build7.sha256" "$RUNNER_TEMP/runtime/SHA256SUMS"
+      - name: Verify device modules
         run: |
           set -euo pipefail
-          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-          fw="$sdk/System/Library/Frameworks/OpenAL.framework"
-          root="$RUNNER_TEMP/blender/lib/ios_arm64"
-          if [ -f "$fw/Headers/al.h" ] && [ -f "$fw/OpenAL.tbd" ]; then
-            lib="$fw/OpenAL.tbd"
-            inc="$fw/Headers"
-            echo "Using Apple iPhoneOS SDK OpenAL framework"
-          else
-            prefix="$root/openal"
-            git clone --depth 1 --branch 1.24.3 https://github.com/kcat/openal-soft.git "$RUNNER_TEMP/openal-src"
-            cmake -S "$RUNNER_TEMP/openal-src" -B "$RUNNER_TEMP/openal-build" -G Ninja \
-              -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES=arm64 \
-              -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
-              -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-              -DLIBTYPE=STATIC -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF -DALSOFT_TESTS=OFF \
-              -DALSOFT_REQUIRE_COREAUDIO=ON -DALSOFT_BACKEND_COREAUDIO=ON -DALSOFT_UPDATE_BUILD_VERSION=OFF \
-              -DALSOFT_BACKEND_JACK=OFF -DALSOFT_BACKEND_PORTAUDIO=OFF -DALSOFT_BACKEND_PIPEWIRE=OFF \
-              -DALSOFT_BACKEND_PULSEAUDIO=OFF -DALSOFT_BACKEND_SDL2=OFF -DALSOFT_BACKEND_SDL3=OFF \
-              2>&1 | tee "$RUNNER_TEMP/openal-configure.log"
-            cmake --build "$RUNNER_TEMP/openal-build" --parallel 2 2>&1 | tee "$RUNNER_TEMP/openal-build.log"
-            cmake --install "$RUNNER_TEMP/openal-build"
-            lib=$(find "$prefix/lib" -name 'libopenal.a' -print -quit)
-            test -n "$lib"
-            inc="$prefix/include/AL"
-            test -f "$inc/al.h"
-            ln -sfn AL "$prefix/include/OpenAL"
-            xcrun lipo -archs "$lib" | grep -qw arm64
-            echo "Using OpenAL Soft built for iPhoneOS"
-          fi
-          test -f "$lib"
-          test -f "$inc/al.h"
-          printf 'OPENAL_LIBRARY=%s\nOPENAL_INCLUDE_DIR=%s\n' "$lib" "$inc" >> "$GITHUB_ENV"
-          df -h .
-      - name: Configure official iOS target
-        run: |
-          set -euo pipefail
-          cmake -S "$RUNNER_TEMP/blender" -B "$RUNNER_TEMP/build_ios" -G Xcode \
-            -DCMAKE_BUILD_TYPE=Release -DAPPLE_TARGET_DEVICE=ios -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/blender/lib/ios_arm64" \
-            -DOPENAL_LIBRARY="$OPENAL_LIBRARY" -DOPENAL_INCLUDE_DIR="$OPENAL_INCLUDE_DIR" \
-            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "$RUNNER_TEMP/configure.log"
-          xcodebuild -list -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj"
-          grep -E '^WITH_.*:(BOOL|STRING)=' "$RUNNER_TEMP/build_ios/CMakeCache.txt" | tee "$RUNNER_TEMP/features.txt" || true
-          df -h .
-      - name: Compile and install official Blender
-        run: |
-          set -euo pipefail
-          xcodebuild -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj" -target install -configuration Release -sdk iphoneos -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build 2>&1 | tee "$RUNNER_TEMP/compile.log" | awk 'NR % 100 == 0 || /error:|BUILD (FAILED|SUCCEEDED)|No space left|Killed/ {print; fflush()}'
-      - name: Package and verify device IPA
-        run: |
-          set -euo pipefail
-          app="$RUNNER_TEMP/build_ios/bin/Release/Blender.app"
-          if [ ! -f "$app/Info.plist" ]; then
-            find "$RUNNER_TEMP/build_ios" -name Blender.app -type d -print
-            exit 1
-          fi
-          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
-          xcrun lipo -archs "$app/$exe" | grep -qw arm64
-          xcrun vtool -show-build "$app/$exe" | tee "$RUNNER_TEMP/platform.txt"
-          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' "$RUNNER_TEMP/platform.txt"
-          mkdir -p "$RUNNER_TEMP/output/Payload"
-          ditto "$app" "$RUNNER_TEMP/output/Payload/Blender.app"
-          cd "$RUNNER_TEMP/output"
-          /usr/bin/zip -qry -y Blender-M5.ipa Payload
-          unzip -tq Blender-M5.ipa
-          shasum -a 256 Blender-M5.ipa > SHA256.txt
-          cp "$RUNNER_TEMP/source-commit.txt" .
-          cp "$RUNNER_TEMP/dependencies.txt" .
-          cp "$RUNNER_TEMP/features.txt" .
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+          bash ci/log.sh verify-runtime python3 ci/native.py verify
+          (cd "$RUNNER_TEMP/runtime" && shasum -a 256 -c SHA256SUMS)
+          cp "$RUNNER_TEMP/runtime/SHA256SUMS" "$LOG/runtime.txt"
+          python3 ci/macho.py "$RUNNER_TEMP/runtime" | tee "$LOG/native-platforms.txt"
+      - name: Save native modules before Blender compilation
+        if: steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/runtime
+          key: ${{ steps.runtime.outputs.cache-primary-key }}
+      - name: Restore installed app for packaging-only changes
+        id: stage
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/stage/Blender.app
+            ${{ runner.temp }}/build-evidence
+            ${{ runner.temp }}/stage-manifest.json
+          key: install-v1-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.versions.outputs.key }}
+      - name: Build and verify macOS code generators
+        id: host
+        env:
+          HOST_HIT: ${{ steps.hosttools.outputs.cache-hit }}
+          INPUT_DIGEST: ${{ steps.versions.outputs.key }}
+        if: steps.stage.outputs.cache-hit != 'true'
+        run: bash ci/log.sh host bash ci/build.sh host
+      - name: Save verified macOS tools before compiling Blender
+        if: steps.host.outputs.cacheable == 'true' && steps.hosttools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/host-tools
+          key: ${{ steps.hosttools.outputs.cache-primary-key }}
+      - name: Compile, link and install Blender with Xcode
+        if: steps.stage.outputs.cache-hit != 'true'
+        run: bash ci/log.sh compile bash ci/build.sh compile
+      - name: Check installed build and its original link evidence
+        id: evidence
+        env:
+          INPUT_DIGEST: ${{ steps.versions.outputs.key }}
+          MODE: ${{ steps.stage.outputs.cache-hit == 'true' && 'restore' || 'record' }}
+        run: bash ci/log.sh stage python3 ci/stage.py "$MODE"
+      - name: Cache installed Blender before packaging
+        if: steps.evidence.outputs.cacheable == 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/stage/Blender.app
+            ${{ runner.temp }}/build-evidence
+            ${{ runner.temp }}/stage-manifest.json
+          key: ${{ steps.stage.outputs.cache-primary-key }}
+      - name: Prepare frameworks and validate unsigned IPA
+        run: bash ci/log.sh package python3 ci/package.py
+      - name: Upload statically verified unsigned IPA
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Blender-M5-unsigned
-          path: |
-            ${{ runner.temp }}/output/Blender-M5.ipa
-            ${{ runner.temp }}/output/SHA256.txt
-            ${{ runner.temp }}/output/source-commit.txt
-            ${{ runner.temp }}/output/dependencies.txt
-            ${{ runner.temp }}/output/features.txt
+          path: ${{ runner.temp }}/output/
           compression-level: 0
-          retention-days: 7
+          retention-days: 3
           if-no-files-found: error
-      - name: Save diagnostic files
+      - name: Collect diagnostic metadata
         if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/diagnostics"
+          mkdir -p "$d"
+          df -h . > "$d/disk.txt"
+          for f in CMakeCache.txt install_manifest.txt ffmpeg-libraries.txt; do
+            if [[ -f "$RUNNER_TEMP/build_ios/$f" ]]; then cp "$RUNNER_TEMP/build_ios/$f" "$d/"; fi
+          done
+          if [[ -f "$RUNNER_TEMP/numpy-build/meson-logs/meson-log.txt" ]]; then
+            cp "$RUNNER_TEMP/numpy-build/meson-logs/meson-log.txt" "$d/"
+          fi
+      - name: Upload full build logs, linker invocation, flags and checks
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: official-blender-diagnostics
-          path: |
-            ${{ runner.temp }}/source-commit.txt
-            ${{ runner.temp }}/dependencies.txt
-            ${{ runner.temp }}/configure.log
-            ${{ runner.temp }}/openal-configure.log
-            ${{ runner.temp }}/openal-build.log
-            ${{ runner.temp }}/features.txt
-            ${{ runner.temp }}/compile.log
-            ${{ runner.temp }}/platform.txt
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/diagnostics/
+          if-no-files-found: warn
           retention-days: 3
