@@ -83,6 +83,26 @@ def icon_and_notices(app, src, lib, runtime):
         + os.environ['GITHUB_SHA'] + '\n' + (Path(os.environ['LOG'])/'dependencies.txt').read_text())
 
 
+def pencil_settings(bundle):
+    info = plistlib.loads((bundle/'Root.plist').read_bytes())
+    toggles = {s['Key']: s for s in info['PreferenceSpecifiers'] if 'Key' in s}
+    for key in ('M5PencilWithoutPressure', 'M5DisableFingerBrush'):
+        spec = toggles[key]
+        check(spec['Type'] == 'PSToggleSwitchSpecifier' and spec['DefaultValue'] is False,
+              f'Invalid Pencil setting {key}')
+    for lang in ('en', 'ru'):
+        required(bundle/(lang+'.lproj')/'Root.strings')
+
+
+def audio_imports(executable):
+    symbols = set(sp.check_output(['xcrun', 'nm', '-uj', executable], text=True).splitlines())
+    needed = {'_CMAudioClockCreate', '_CMTimebaseCreateWithSourceClock', '_AudioOutputUnitStart',
+              '_OBJC_CLASS_$_AVAudioSession'}
+    check(needed <= symbols, f'Missing device audio imports: {sorted(needed - symbols)}')
+    check(not any(s.startswith('_CAClock') for s in symbols), 'Desktop CAClock in device executable')
+    print(executable.name, 'imports', *sorted(needed))
+
+
 def resources(app, minimum):
     info = plistlib.loads((app/'Info.plist').read_bytes())
     for key, value in {'CFBundleExecutable':'Blender', 'CFBundlePackageType':'APPL',
@@ -97,6 +117,10 @@ def resources(app, minimum):
     for icon in info['CFBundleIcons~ipad']['CFBundlePrimaryIcon']['CFBundleIconFiles']:
         required(app/icon)
     version = app/'Assets/5.1'
+    pencil_settings(app/'Settings.bundle')
+    check('wm.m5_pencil_test' in (version/'scripts/startup/bl_ui/space_topbar.py').read_text(),
+          'Pencil test operator missing from the installed application')
+    audio_imports(app/'Blender')
     for name in ('scripts/modules/bpy/__init__.py',
                  'scripts/startup/bl_app_templates_system/2D_Animation/startup.blend',
                  'datafiles/assets/brushes/essentials_brushes-gp_draw.blend',
@@ -197,6 +221,7 @@ def zip_check(archive, app):
 
 def preflight(src, lib):
     ios = src/'release/ios/Blender.app'
+    pencil_settings(ios/'Settings.bundle')
     for name in ('Info.plist', 'PkgInfo', 'Main.storyboard', 'Assets/blender_icon.icns'):
         required(ios/name)
     info = plistlib.loads((ios/'Info.plist').read_bytes())
@@ -252,7 +277,9 @@ def main():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['preflight']:
+    if len(sys.argv) == 3 and sys.argv[1] == 'audio-imports':
+        audio_imports(Path(sys.argv[2]))
+    elif sys.argv[1:] == ['preflight']:
         preflight(Path(os.environ['BL']), Path(os.environ['LIB']))
     else:
         check(len(sys.argv) == 1, 'Unknown packaging operation')

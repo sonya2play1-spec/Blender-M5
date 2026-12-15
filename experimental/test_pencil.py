@@ -8,8 +8,6 @@ from unittest.mock import Mock, patch
 
 folder = Path(__file__).resolve().parent
 path = folder.parent/'patches/0007-pencil.patch'
-if not path.is_file():
-    path = folder/'0007-pencil.patch'
 added = '\n'.join(line[1:] for line in path.read_text().splitlines()
                   if line.startswith(('+', ' ')) and not line.startswith('+++'))
 

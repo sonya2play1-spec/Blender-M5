@@ -42,6 +42,7 @@ jobs:
           } >> "$GITHUB_ENV"
           for file in ci/*.sh; do bash -n "$file"; done
           python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s experimental -v
       - name: Identify Xcode, SDKs and pinned inputs
         id: versions
         run: bash ci/log.sh toolchain bash ci/inputs.sh
@@ -53,6 +54,8 @@ jobs:
           key: lfs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_SHA }}-${{ env.MAC_SHA }}-${{ env.IOS_SHA }}
       - name: Verify source and libraries, apply patches
         run: bash ci/log.sh checkout bash ci/fetch.sh
+      - name: Verify the integrated Pencil path through Grease Pencil brush evaluation
+        run: bash ci/log.sh pencil python3 experimental/check_brush.py "$BL"
       - name: Cache verified objects before compilation
         if: steps.lfs.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -84,15 +87,26 @@ jobs:
         run: bash ci/log.sh configure bash ci/build.sh configure
       - name: Check Xcode flags and link FFmpeg with the CMake list
         run: bash ci/log.sh ffmpeg bash -x ci/preflight.sh ffmpeg
+      - name: Build and link the actual iPad audio backend and codecs
+        run: bash ci/log.sh audio bash ci/audio.sh
+      - name: Identify the inputs specific to NumPy and OIDN
+        id: modulekey
+        run: |
+          python3 ci/module_key.py "$LOG/environment.txt" "$BL/build_files/build_environment/patches/oidn.diff" >> "$GITHUB_OUTPUT"
       - name: Restore verified native modules
         id: runtime
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/runtime
-          key: modules-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.versions.outputs.key }}
+          key: modules-v2-${{ runner.os }}-${{ runner.arch }}-iphoneos-${{ steps.modulekey.outputs.key }}
+          restore-keys: ${{ steps.modulekey.outputs.legacy }}
       - name: Build NumPy and the OpenImageDenoise framework loader
-        if: steps.runtime.outputs.cache-hit != 'true'
+        if: steps.runtime.outputs.cache-matched-key == ''
         run: bash ci/log.sh runtime bash ci/runtime.sh
+      - name: Authenticate native modules restored from build 7
+        if: steps.modulekey.outputs.legacy != '' && steps.runtime.outputs.cache-matched-key == steps.modulekey.outputs.legacy
+        run: |
+          cmp "$GITHUB_WORKSPACE/ci/runtime-build7.sha256" "$RUNNER_TEMP/runtime/SHA256SUMS"
       - name: Verify device modules
         run: |
           set -euo pipefail

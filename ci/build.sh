@@ -20,7 +20,7 @@ case "$1" in
       -DFFMPEG_X265_LIBRARY:FILEPATH="$LIB/x265/lib/libx265.a" \
       -DFFMPEG_AOM_LIBRARY:FILEPATH="$LIB/aom/lib/libaom.a" \
       -DPYTHON_LIBRARY:FILEPATH="$LIB/python/lib/libpython3.13.dylib" -DIOS_SHARED_PYTHON=ON \
-      -DWITH_INSTALL_COPYRIGHT=ON
+      -DWITH_AUDASPACE=ON -DWITH_INSTALL_COPYRIGHT=ON
     cp "$BUILD/CMakeCache.txt" "$BUILD/ffmpeg-libraries.txt" "$LOG/"
     grep -E '^WITH_.*:(BOOL|STRING)=' "$BUILD/CMakeCache.txt" > "$LOG/features.txt"
     xcodebuild -list -project "$BUILD/Blender.xcodeproj" > "$LOG/targets.txt"

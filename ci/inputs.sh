@@ -17,7 +17,7 @@ test "$(uname -s)" = Darwin
   git lfs version
   printf '%s\n' "$SOURCE_SHA" "$MAC_SHA" "$IOS_SHA" "iPhoneOS arm64 Release $IOS_MIN"
   shasum -a 256 patches/*.patch ci/*.patch ci/*.sh ci/*.cpp ci/*.txt ci/*.ini.in \
-    ci/{inventory,macho,native,stage,verify}.py .github/workflows/blender-official.yml
+    ci/{inventory,macho,module_key,native,stage,verify}.py .github/workflows/blender-official.yml
 } | tee "$LOG/environment.txt"
 # Verify the actual target before downloading any LFS data. A macOS 26 fallback
 # is unsafe when some of the pinned x265 archive members require iOS 27.
