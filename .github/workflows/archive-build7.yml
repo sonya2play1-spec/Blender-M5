@@ -1,0 +1,49 @@
+name: Preserve verified Blender 5.1.2 build 7
+on:
+  push:
+    branches: [fix/ios-device-codecs]
+    paths: ['.github/workflows/archive-build7.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: official-blender-m5
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: github.repository == 'sonya2play1-spec/Blender-M5' && github.ref == 'refs/heads/fix/ios-device-codecs' && github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Preserve the original verified bytes and build sources in a draft release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tag=ipad-5.1.2-build7
+          sha=e2e3106e662c3a8bd143ba10e5ecbed387059c60
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release download "$tag" --pattern Blender-M5.ipa --pattern build-sources.zip --pattern diagnostics.zip
+            echo "4420a222384d5aad93e596abe68e0e67292505958e1501828193d47ef49c00f0  Blender-M5.ipa" | shasum -a 256 -c -
+            echo "b4e26f0a20ddc0ee7a11801594be002b17c899313e82090ede3559cc10cea1ae  diagnostics.zip" | shasum -a 256 -c -
+            echo "d8d5d8a28a22cd75cb749c77d4ff39d97c481f8b42beaa4c052c8d01434f209c  build-sources.zip" | shasum -a 256 -c -
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/actions/artifacts/16814648944/zip" > source-artifact.zip
+          gh api "repos/$GH_REPO/actions/artifacts/16814339176/zip" > diagnostics.zip
+          echo "c9977f8fc1beab2670fbf60799a0ea1200e178a4d2fddc3b5f3ccec41c742bb6  source-artifact.zip" | shasum -a 256 -c -
+          echo "b4e26f0a20ddc0ee7a11801594be002b17c899313e82090ede3559cc10cea1ae  diagnostics.zip" | shasum -a 256 -c -
+          unzip -q source-artifact.zip
+          test "$(cat workflow-commit.txt)" = "$sha"
+          shasum -a 256 -c SHA256.txt
+          echo "4420a222384d5aad93e596abe68e0e67292505958e1501828193d47ef49c00f0  Blender-M5.ipa" | shasum -a 256 -c -
+          gh release create "$tag" --draft --target "$sha" --title "Blender 5.1.2 for iPad · Build 7" \
+            --notes-file CI.txt Blender-M5.ipa SHA256.txt build-sources.zip diagnostics.zip dependencies.txt
+          gh release view "$tag" --json isDraft,assets,url \
+            --jq 'select(.isDraft and (.assets | length == 5)) | .url' | grep -E '^https://github.com/' >> "$GITHUB_STEP_SUMMARY"
